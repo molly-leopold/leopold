@@ -1,0 +1,9 @@
+[[source]]
+repo = "https://github.com/laravel/reverb"
+path = ["src"]
+tag = "v{version}"
+
+[[source]]
+repo = "https://github.com/laravel/docs"
+path = "reverb.md"
+branch = "13.x"

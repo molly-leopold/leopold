@@ -1,0 +1,9 @@
+[[release]]
+version = "1.15.0"
+repo = "https://github.com/laravel/reverb"
+commit = "866e5b4672030bdd81b6acdec3788433dc2247a3"
+
+[[release]]
+version = "1.15.0"
+repo = "https://github.com/laravel/docs"
+commit = "3106604fb4a4a4c3c55dd6ffa63c47ea29f5ac14"
