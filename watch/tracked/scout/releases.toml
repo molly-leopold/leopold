@@ -1,0 +1,9 @@
+[[release]]
+version = "11.11.0"
+repo = "https://github.com/laravel/scout"
+commit = "c657fa80a82a7a81f431332f094f28c70f2af0f7"
+
+[[release]]
+version = "11.11.0"
+repo = "https://github.com/laravel/docs"
+commit = "42695afdf5b17b37662864bcd7950e7093cd0a3a"
