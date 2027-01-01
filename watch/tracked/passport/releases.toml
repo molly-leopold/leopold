@@ -1,0 +1,9 @@
+[[release]]
+version = "13.15.0"
+repo = "https://github.com/laravel/passport"
+commit = "7cda164b7879d05797eea87bcedd440ae8da83c5"
+
+[[release]]
+version = "13.15.0"
+repo = "https://github.com/laravel/docs"
+commit = "e53aa7b71f4c66be6412ee2f7c64c09819a607b6"
