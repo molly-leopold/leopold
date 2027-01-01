@@ -13,6 +13,7 @@ pub mod book;
 pub mod code;
 pub mod commands;
 pub mod crawl;
+pub mod credits;
 pub mod epub;
 pub mod git;
 pub mod github;

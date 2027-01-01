@@ -295,6 +295,29 @@ pub fn history(store: &Path, location: &str, branch: &str) -> Result<Vec<(String
         .collect()
 }
 
+/// The names of the files at the top of a commit that is in the store. Folders and links are left out.
+///
+/// # Errors
+/// When git cannot read the commit.
+pub fn top(contents: &Path, commit: &str) -> Result<Vec<String>, String> {
+    let list = run(contents, &["ls-tree", "-z", "--full-tree", commit])?;
+    Ok(list
+        .split_terminator('\0')
+        .filter_map(|entry| entry.split_once('\t'))
+        .filter(|(facts, _)| facts.starts_with("100"))
+        .map(|(_, name)| name.to_owned())
+        .collect())
+}
+
+/// The path of every file in the last entry of the history.
+///
+/// # Errors
+/// When there is none.
+pub fn all_saved(project: &Path) -> Result<Vec<String>, String> {
+    let list = run(project, &["ls-tree", "-r", "-z", "--name-only", "HEAD"])?;
+    Ok(list.split_terminator('\0').map(str::to_owned).collect())
+}
+
 /// The wanted files of a commit, each with the name it gets in the graph.
 ///
 /// # Errors

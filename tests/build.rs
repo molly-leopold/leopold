@@ -337,7 +337,7 @@ fn a_build_saves_one_entry_and_leaves_other_files_alone() {
         format!("Chosen|1.3.0, built by Leopold {version}")
     );
     let names: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
-    assert_eq!(names.len(), 7, "{names:?}");
+    assert_eq!(names.len(), 8, "{names:?}");
     assert!(names.contains(&"sources.toml") && names.contains(&"releases.toml"));
 
     let tree = git(&project, 0, &["rev-parse", "HEAD:1.3.0"]);
@@ -357,7 +357,7 @@ fn nothing_private_is_saved() {
     let (lab, project) = filled("secret");
     let folder = built(&project);
     let private = lab.0.to_str().unwrap();
-    for file in FILES {
+    for file in FILES.into_iter().chain(["CREDITS.md"]) {
         assert!(!fs::read_to_string(folder.join(file))
             .unwrap()
             .contains(private));

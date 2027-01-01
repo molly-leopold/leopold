@@ -259,11 +259,17 @@ class Admin(unittest.TestCase):
         self.assertEqual(answer.json["sources"], [code, book, site])
         self.assertEqual(self.ask("GET", "/projects/code").json["sources"], [code, book, site])
 
+        rights = {"license": "MIT", "credit": "Zoë\nand others"}
+        self.ask("PUT", "/projects/code", {"sources": [{**code, **rights}]})
+        answer = self.ask("PUT", "/projects/code", {"sources": [{**code, "path": "src"}]})
+        kept = {**code, "path": "src", **rights}
+        self.assertEqual(self.ask("GET", "/projects/code").json["sources"], [kept, book, site])
+
         self.github.files["watch/tracked/code/releases.toml"] = ""
         self.assertEqual(self.ask("DELETE", "/projects/code").status_code, 204)
         self.assertEqual(self.github.files, {"README.md": "x"})
         self.assertEqual(self.ask("GET", "/projects/code").status_code, 404)
-        self.assertEqual(len(self.github.messages), 5)
+        self.assertEqual(len(self.github.messages), 7)
 
     def test_what_is_refused(self):
         self.ask("POST", "/projects", {"sources": [{"repo": self.CODE}]})

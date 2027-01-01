@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::book;
+use crate::credits::{self, Terms};
 use crate::git;
 use crate::graph::{self, Content, File};
 use crate::model::{self, Change, Release, Rule, Source};
@@ -102,6 +103,7 @@ pub fn build(project: &Path, version: &str) -> Result<bool, String> {
     let contents = git::contents(project, &store)?;
 
     let mut files = Vec::new();
+    let mut credited = Vec::new();
     for source in &sources {
         let release = releases
             .iter()
@@ -122,6 +124,7 @@ pub fn build(project: &Path, version: &str) -> Result<bool, String> {
                     release.commit
                 ));
             }
+            credited.push((source, address.clone(), &*release.commit, Terms::default()));
             files.push(File {
                 path: if source.site {
                     address.clone()
@@ -145,6 +148,8 @@ pub fn build(project: &Path, version: &str) -> Result<bool, String> {
                     release.commit, source.repo
                 )
             })?;
+        let terms = credits::terms(&contents, &location, &release.commit)?;
+        credited.push((source, source.repo.clone(), &*release.commit, terms));
         files.extend(found.into_iter().map(|(path, content)| File {
             repo: source.repo.clone(),
             path,
@@ -152,17 +157,20 @@ pub fn build(project: &Path, version: &str) -> Result<bool, String> {
         }));
     }
     let texts = graph::build(&files)?;
+    let credits = credits::write(&credited);
 
     let failed = |e: std::io::Error| format!("The graph of {version} cannot be written: {e}");
     fs::create_dir_all(project.join(version)).map_err(failed)?;
-    for (name, text) in graph::FILES.iter().zip(&texts) {
+    let written = graph::FILES.iter().zip(&texts);
+    for (name, text) in written.chain([(&credits::FILE, &credits)]) {
         let partial = store.join(name);
         fs::write(&partial, text)
             .and_then(|()| fs::rename(&partial, project.join(version).join(name)))
             .map_err(failed)?;
     }
     let mut saved = vec!["releases.toml".to_owned()];
-    saved.extend(graph::FILES.iter().map(|name| format!("{version}/{name}")));
+    let names = graph::FILES.iter().chain([&credits::FILE]);
+    saved.extend(names.map(|name| format!("{version}/{name}")));
     if !git::changed(project, &saved)? {
         return Ok(false);
     }

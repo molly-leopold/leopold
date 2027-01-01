@@ -17,6 +17,10 @@ pub struct Source {
     pub book: bool,
     /// True for a website.
     pub site: bool,
+    /// Its licence, when a person has written it down.
+    pub license: Option<String>,
+    /// Who made it, in the words its licence asks for. May have several lines.
+    pub credit: Option<String>,
 }
 
 /// The part of a repository to read, as [`folder`] gives each name.
@@ -100,6 +104,8 @@ struct SourceRow {
     branch: Option<String>,
     file: Option<String>,
     site: Option<String>,
+    license: Option<String>,
+    credit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -173,6 +179,11 @@ impl SourceRow {
     /// Checks one source. No refusal repeats an address or a path that was not checked, because it may
     /// be private.
     fn check(self) -> Result<Source, String> {
+        let license = self.license.map(|t| words("license", &t)).transpose()?;
+        let credit = self.credit.map(|t| words("credit", &t)).transpose()?;
+        if license.as_ref().is_some_and(|l| l.contains('\n')) {
+            return Err("license must be one line.".to_owned());
+        }
         let source = match (self.repo, self.path, self.file, self.site) {
             (Some(repo), Some(path), None, None) => {
                 public_address("repo", &repo)?;
@@ -184,6 +195,8 @@ impl SourceRow {
                     branch: self.branch,
                     book: false,
                     site: false,
+                    license,
+                    credit,
                 }
             }
             (None, None, file, site)
@@ -204,6 +217,8 @@ impl SourceRow {
                     tag: None,
                     branch: None,
                     book: true,
+                    license,
+                    credit,
                 }
             }
             _ => return Err(
@@ -214,6 +229,18 @@ impl SourceRow {
         source.rule()?;
         Ok(source)
     }
+}
+
+/// Words that a person wrote for others to read.
+///
+/// # Errors
+/// When there are none, or they hold a character that cannot be shown.
+pub fn words(field: &str, text: &str) -> Result<String, String> {
+    let text = text.replace("\r\n", "\n").trim().to_owned();
+    if text.is_empty() || text.contains(|c: char| c.is_control() && c != '\n') {
+        return Err(format!("{field} must be plain words."));
+    }
+    Ok(text)
 }
 
 /// Reads and checks `sources.toml`.

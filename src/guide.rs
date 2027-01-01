@@ -55,11 +55,14 @@ struct Outside {
     /// True for a live website, and false for a file.
     site: bool,
     copy: Option<PathBuf>,
+    /// Its entries for `license` and `credit`. Empty when the person does not know them.
+    rights: String,
 }
 
 impl Outside {
     fn source(&self) -> String {
-        commands::outside_source(if self.site { "site" } else { "file" }, &self.address)
+        let kind = if self.site { "site" } else { "file" };
+        commands::outside_source(kind, &self.address) + &self.rights
     }
 }
 
@@ -122,6 +125,10 @@ fn run(input: &mut impl BufRead, plan: &Plan) -> Result<(), String> {
     let results = commands::import(&folder, version).map_err(later(&both))?;
 
     let publish = format!("  leopold publish {name}");
+    if let Err(why) = commands::ready(&folder) {
+        println!("\n{why}\n{publish}");
+        return Ok(());
+    }
     let place = commands::usual(&folder).unwrap_or_else(|| name.clone());
     println!(
         "\nPublishing makes the public repository {place} on GitHub. Anyone can see the graph, and the \
@@ -422,6 +429,25 @@ fn alone(input: &mut impl BufRead, outside: Outside) -> Result<Plan, String> {
     })
 }
 
+/// Asks for the licence of a book or a website and whom to credit. A graph can be built without them,
+/// and not published.
+fn ask_rights(input: &mut impl BufRead) -> Result<String, String> {
+    let question = "Its licence, such as CC-BY-4.0. It is needed to publish the graph";
+    let license = ask(input, question, Some("unknown"), |text| {
+        model::words("license", text)
+    })?;
+    if license.eq_ignore_ascii_case("unknown") {
+        return Ok(String::new());
+    }
+    let credit = ask(
+        input,
+        "Whom to credit, as its licence page says",
+        None,
+        |text| model::words("credit", text),
+    )?;
+    Ok(commands::rights(&license, &credit))
+}
+
 fn ask_site(input: &mut impl BufRead) -> Result<Outside, String> {
     println!(
         "If the website offers its documentation as a .zip or .tar.gz, give the address of that file. It \
@@ -434,6 +460,7 @@ fn ask_site(input: &mut impl BufRead) -> Result<Outside, String> {
         address,
         site,
         copy: None,
+        rights: ask_rights(input)?,
     })
 }
 
@@ -487,6 +514,7 @@ fn ask_book(input: &mut impl BufRead) -> Result<Outside, String> {
         address,
         site: false,
         copy,
+        rights: ask_rights(input)?,
     })
 }
 

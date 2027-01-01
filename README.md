@@ -133,6 +133,26 @@ site = "https://nodejs.org/api/"
 
 The PHP manual is large: about 60 MB of graph for each version. It leaves out extensions that do not come with PHP, such as Redis and Imagick. Make it a project of its own, and the names still match, because `Exception` has the same name in the graph of Laravel and in that of PHP.
 
+## Credit the sources
+
+The graph of each version has a `CREDITS.md`. It names every source with its exact commit or SHA-256, its licence and whom to credit, and says that Leopold changed it. `leopold publish` stops when a source has no licence on record, before anything is public.
+
+- For a repository, Leopold copies the licence files at its top, such as `LICENSE.md` and `NOTICE`. Without one, it takes the licence that `composer.json` or `package.json` names.
+- For a book or a website, write both down in `sources.toml`. Leopold does not look for them.
+- When Leopold does not know the licence in a repository, or finds none, read its terms and add `license`.
+
+```toml
+[[source]]
+file = "https://www.php.net/distributions/manual/php_manual_en.tar.gz"
+license = "CC-BY-3.0"
+credit = "The PHP Documentation Group"
+```
+
+- `license` is a short name from [spdx.org/licenses](https://spdx.org/licenses/), which becomes a link, or words of your own, such as `Used with permission of ...`.
+- `credit` is what the licence asks to keep. It may have several lines, between `"""`, for a licence whose whole notice has to stay.
+- To add credits to a version that is published already, build it again and publish: `leopold laravel 13.50.0`, then `leopold publish laravel`. Earlier entries in its history stay as they are.
+- Leopold checks that a licence is written down, and not that it allows a public graph. That is for you to read.
+
 ## Languages
 
 Leopold reads the code of these languages. Any other file is in the graph as plain text.
@@ -164,7 +184,7 @@ leopold update laravel
 | Command | What it does |
 | --- | --- |
 | `new` | Makes the folder `~/graphs/laravel`, as a git repository with a `sources.toml`. The second address, for the documentation, is optional. To put the folder somewhere else, give a path, such as `./laravel`. |
-| `publish` | Makes the public repository on GitHub if there is none, and sends the project's history to it. Then adds the project to the watched ones. |
+| `publish` | Makes the public repository on GitHub if there is none, and sends the project's history to it. Stops when a source has no licence on record. Then adds the project to the watched ones. |
 | `issues` | Lists the open issues that ask for an update. Add a project to see only its own. |
 | `update` | Builds each version that an issue asks for, publishes it, comments with the link and closes the issue. Add a version to build only that one, with or without an issue. |
 
@@ -273,6 +293,8 @@ The fonts of the page, Hanken Grotesk and IBM Plex Mono, are under the SIL Open 
 | `gaps.jsonl` | A part that could not be read, and why |
 | `chunks.jsonl` | A piece of one item's text, at most 512 tokens |
 | `tokens.jsonl` | A word or name, and how often it appears |
+
+`CREDITS.md` beside them says whose work the graph holds.
 
 `at` is the start and end byte in the file that holds the item. Follow `contains` up from an item to find that file.
 

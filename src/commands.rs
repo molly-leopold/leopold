@@ -7,7 +7,7 @@ use crate::issue::{self, Ask};
 use crate::model::{self, Change};
 use crate::project::{self, Recorded};
 use crate::tracker::{self, List};
-use crate::{git, github};
+use crate::{credits, git, github};
 
 /// The repository that watches the sources and holds the issues, unless the git setting
 /// `leopold.issues` names another.
@@ -137,6 +137,16 @@ pub fn outside_source(kind: &str, address: &str) -> String {
     format!("[[source]]\n{kind} = {}\n", quoted(address))
 }
 
+/// The licence and the credit of a source, as `sources.toml` holds them.
+#[must_use]
+pub fn rights(license: &str, credit: &str) -> String {
+    format!(
+        "license = {}\ncredit = {}\n",
+        quoted(license),
+        quoted(credit)
+    )
+}
+
 /// Starts a project, and says what to do next.
 ///
 /// # Errors
@@ -224,7 +234,60 @@ pub fn import(folder: &Path, version: &str) -> Result<Vec<Recorded>, String> {
     } else {
         println!("unchanged {version}");
     }
+    let text = fs::read_to_string(folder.join(version).join(credits::FILE)).unwrap_or_default();
+    for source in credits::wanting(&text) {
+        println!(
+            "note      {} has no licence or credit on record. Before you publish, add to it in sources.toml:\n{}",
+            source.address,
+            source.lines().trim_end()
+        );
+    }
     Ok(results)
+}
+
+/// Checks that every version of a project says whose work it holds and under which licence, because
+/// publishing makes all of them public.
+///
+/// # Errors
+/// When one does not. The message says what to add and run.
+pub fn ready(folder: &Path) -> Result<(), String> {
+    let files = git::all_saved(folder)?;
+    let mut sources: Vec<credits::Wanting> = Vec::new();
+    let mut versions = Vec::new();
+    for version in files.iter().filter_map(|f| f.strip_suffix("/nodes.jsonl")) {
+        let text = git::saved(folder, &format!("{version}/{}", credits::FILE));
+        let found = text.as_deref().map(credits::wanting);
+        if found.as_ref().is_none_or(|f| !f.is_empty()) {
+            versions.push(version);
+        }
+        for source in found.unwrap_or_default() {
+            if !sources.iter().any(|s| s.address == source.address) {
+                sources.push(source);
+            }
+        }
+    }
+    if versions.is_empty() {
+        return Ok(());
+    }
+    let mut why = "Not published, because a public graph has to credit its sources.\n".to_owned();
+    for source in &sources {
+        why += &format!(
+            "\nIn sources.toml, add to {}:\n{}",
+            source.address,
+            source.lines()
+        );
+    }
+    if !sources.is_empty() {
+        why += "\nIf its terms do not allow this use, leave it out instead.\n";
+    }
+    why += &format!(
+        "\nThen run this, which adds {} to the graph:",
+        credits::FILE
+    );
+    for version in versions {
+        why += &format!("\n  leopold {} {version}", folder.display());
+    }
+    Err(why)
 }
 
 /// Sends the project's history to its public repository, and adds the project to the watched ones.
@@ -232,7 +295,7 @@ pub fn import(folder: &Path, version: &str) -> Result<Vec<Recorded>, String> {
 /// the name of the folder under the usual owner.
 ///
 /// # Errors
-/// When nothing is built yet, the project has another repository, or GitHub or git refuses.
+/// When nothing is built yet, a source has no licence on record, the project has another repository, or GitHub or git refuses.
 pub fn publish(folder: &Path, slug: Option<&str>) -> Result<(), String> {
     let (Some(sources), Some(releases)) = (
         git::saved(folder, "sources.toml"),
@@ -240,6 +303,7 @@ pub fn publish(folder: &Path, slug: Option<&str>) -> Result<(), String> {
     ) else {
         return Err("There is nothing to publish yet. Build a version first.".to_owned());
     };
+    ready(folder)?;
     let origin = if let Some(origin) = git::origin(folder) {
         let other = |wanted: &&str| {
             !issue::slug(&origin).is_some_and(|slug| slug.eq_ignore_ascii_case(wanted))

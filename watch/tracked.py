@@ -80,6 +80,11 @@ def edit(name, given):
     # Books and websites have no releases to follow, so they are not edited here. They stay as they are.
     books = [s for s in old["sources"] if "file" in s or "site" in s]
     sources = check(given.get("sources"))
+    # The page does not show the licence and the credit of a source, so they are kept when it is sent back.
+    kept = {s["repo"].lower(): s for s in old["sources"] if "repo" in s}
+    for source in sources:
+        before = kept.get(source["repo"].lower(), {})
+        source.update({k: before[k] for k in ("license", "credit") if k in before and k not in source})
     unused(next(s["repo"] for s in sources if "tag" in s), now)
     sources += books
     if sources != old["sources"]:
@@ -118,7 +123,7 @@ def check(sources):
             raise Refused("A source is an object whose values are text.")
         path = folders(source.get("path"))
         source = {k: v.strip() for k, v in source.items() if k != "path" and v and v.strip()}
-        if extra := source.keys() - {"repo", "tag", "branch"}:
+        if extra := source.keys() - {"repo", "tag", "branch", "license", "credit"}:
             raise Refused(f"A source has no {sorted(extra)[0]}.")
         repo = source.get("repo", "").rstrip("/").removesuffix(".git")
         if not REPO.fullmatch(repo):
@@ -130,7 +135,8 @@ def check(sources):
         rule = {k: source[k] for k in ("tag", "branch") if k in source}
         if not all(TEXT.fullmatch(text) for text in rule.values()):
             raise Refused(f"The tag or branch of {repo} holds a character it may not have.")
-        clean.append({"repo": repo, "path": path, **rule})
+        rights = {k: source[k] for k in ("license", "credit") if k in source}
+        clean.append({"repo": repo, "path": path, **rule, **rights})
     # The code repository may leave its tag out. It is then read from the tags it has.
     if not any("tag" in s for s in clean):
         unnamed = [s for s in clean if "branch" not in s]
@@ -195,7 +201,7 @@ def guess(repo, found):
 def write(sources):
     return "\n".join(
         # A JSON string is also a TOML string.
-        "[[source]]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in source.items())
+        "[[source]]\n" + "".join(f"{key} = {json.dumps(value, ensure_ascii=False)}\n" for key, value in source.items())
         for source in sources
     )
 

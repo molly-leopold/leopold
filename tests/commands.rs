@@ -28,6 +28,9 @@ case "$4" in
   *) echo '{"default_branch":"main"}';;
 esac
 "#;
+const MIT: &str = "The MIT License\n\nCopyright (c) Code & Co <code@example.com>\n\nPermission is hereby \
+                   granted, free of charge, to any person obtaining a copy\nof it, if this notice is in all \
+                   copies or substantial portions of it.\n";
 const ADDRESS: &str = "https://github.com/chosen/project";
 
 struct Desk {
@@ -54,6 +57,8 @@ fn desk(name: &str) -> Desk {
     fs::write(code.join("src/a.php"), "<?php\nclass A {}\n").unwrap();
     git(&code, 20, &["add", "--all"]);
     commit(&code, 20);
+    licence(&lab.0.join("docs"), "license.md", 19);
+    licence(&code, "LICENSE", 20);
     git(&code, 20, &["tag", "-f", "v1.2.0"]);
     let public = format!("url.{}.insteadOf", lab.0.join("public").display());
     for (key, value) in [
@@ -64,6 +69,12 @@ fn desk(name: &str) -> Desk {
         git(&project, 0, &["config", key, value]);
     }
     Desk { lab, project }
+}
+
+fn licence(folder: &Path, name: &str, date: u32) {
+    fs::write(folder.join(name), MIT).unwrap();
+    git(folder, date, &["add", "--all"]);
+    commit(folder, date);
 }
 
 impl Desk {
@@ -219,6 +230,61 @@ fn publishing_makes_the_repository_once() {
         !calls.contains("user/repos") && !calls.contains("PATCH"),
         "{calls}"
     );
+}
+
+#[test]
+fn a_published_version_gets_its_credits_when_it_is_built_again() {
+    let desk = desk("credits");
+    desk.leopold(&["project", "1.2.0"]).unwrap();
+    let file = desk.project.join("1.2.0/CREDITS.md");
+    let credits = fs::read_to_string(&file).unwrap();
+    assert_eq!(credits.matches(MIT.trim_end()).count(), 2, "{credits}");
+    desk.leopold(&["publish", "project", "chosen/project"])
+        .unwrap();
+
+    // As an earlier Leopold left it.
+    git(&desk.project, 0, &["rm", "-q", "1.2.0/CREDITS.md"]);
+    commit(&desk.project, 0);
+    let before = desk.published();
+    let error = desk.leopold(&["publish", "project"]).unwrap_err();
+    assert!(
+        error.contains("1.2.0") && !error.contains("sources.toml"),
+        "{error}"
+    );
+    assert_eq!(desk.published(), before);
+    let said = desk.leopold(&["project", "1.2.0"]).unwrap();
+    assert!(said.contains("saved     1.2.0"), "{said}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), credits);
+    desk.leopold(&["publish", "project"]).unwrap();
+    assert_eq!(desk.published(), head(&desk.project));
+}
+
+#[test]
+fn a_source_with_no_licence_on_record_stops_publishing() {
+    let desk = desk("unlicensed");
+    let code = desk.lab.0.join("code");
+    fs::write(code.join("LICENSE"), "All rights reserved.\n").unwrap();
+    git(&code, 20, &["add", "--all"]);
+    commit(&code, 20);
+    git(&code, 20, &["tag", "-f", "v1.2.0"]);
+    let said = desk.leopold(&["project", "1.2.0"]).unwrap();
+    assert!(said.contains("license = "), "{said}");
+
+    let publish = ["publish", "project", "chosen/project"];
+    let error = desk.leopold(&publish).unwrap_err();
+    assert!(
+        error.contains("add to https://leopold.invalid/code:")
+            && !error.contains("invalid/docs")
+            && !error.contains("credit = "),
+        "{error}"
+    );
+    assert_eq!(desk.calls(), "");
+
+    let allowed = lab::SOURCES.replace("tag =", "license = \"Used with permission\"\ntag =");
+    fs::write(desk.project.join("sources.toml"), allowed).unwrap();
+    desk.leopold(&["project", "1.2.0"]).unwrap();
+    desk.leopold(&publish).unwrap();
+    assert!(desk.calls().contains("Used with permission"));
 }
 
 #[test]
@@ -457,10 +523,20 @@ fn a_book_on_this_computer_is_added_by_its_isbn() {
     settings(&desk);
     let book = desk.lab.0.join("me/book.pdf");
     fs::write(&book, lab::pdf(&["Queues"], &[])).unwrap();
-    desk.answer("2\n978-1-4842-0077-3\n~/none.pdf\n~/book.pdf\nbook\n\n\n\n")
+    desk.answer("2\n978-1-4842-0077-3\n~/none.pdf\n~/book.pdf\n\nbook\n\n\n\n")
         .unwrap();
     let project = desk.lab.0.join("me/graphs/book");
     assert!(project.join("1.0/nodes.jsonl").is_file());
     let sources = fs::read_to_string(project.join("sources.toml")).unwrap();
     assert_eq!(sources, "[[source]]\nfile = \"isbn:9781484200773\"\n");
+
+    let said = desk
+        .answer("2\nisbn:9781484200773\n~/book.pdf\nCC-BY-4.0\nA \"B\" C\nfree\n\n\n\n")
+        .unwrap();
+    assert!(said.contains("Publish it now?"), "{said}");
+    let credits = fs::read_to_string(desk.lab.0.join("me/graphs/free/1.0/CREDITS.md")).unwrap();
+    assert!(
+        credits.contains("licenses/by/4.0/") && credits.contains("- Credit: A \"B\" C"),
+        "{credits}"
+    );
 }
