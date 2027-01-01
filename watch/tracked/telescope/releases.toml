@@ -1,0 +1,9 @@
+[[release]]
+version = "5.29.0"
+repo = "https://github.com/laravel/telescope"
+commit = "ccd60c1bca4fd7d125234f2bf8d572229ff3c44a"
+
+[[release]]
+version = "5.29.0"
+repo = "https://github.com/laravel/docs"
+commit = "4cfebfe8058e92367272dd5e3b16935daa8846d8"

@@ -1,0 +1,9 @@
+[[source]]
+repo = "https://github.com/laravel/telescope"
+path = ["database/factories", "src"]
+tag = "v{version}"
+
+[[source]]
+repo = "https://github.com/laravel/docs"
+path = "telescope.md"
+branch = "13.x"
