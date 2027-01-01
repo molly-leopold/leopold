@@ -1,0 +1,9 @@
+[[release]]
+version = "1.4.0"
+repo = "https://github.com/laravel/folio"
+commit = "da4e382317f466861a735e65d69723a652eca1af"
+
+[[release]]
+version = "1.4.0"
+repo = "https://github.com/laravel/docs"
+commit = "4cfebfe8058e92367272dd5e3b16935daa8846d8"
