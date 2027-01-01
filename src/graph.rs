@@ -309,7 +309,7 @@ fn format(bytes: &[u8]) -> Result<Format, &'static str> {
     } else if epub::is_archive(bytes) {
         Ok(Format::Epub)
     } else {
-        Err("not a PDF or an EPUB")
+        Err("not a PDF, an EPUB or a zip of web pages")
     }
 }
 

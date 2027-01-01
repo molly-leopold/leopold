@@ -193,7 +193,7 @@ fn a_book_that_cannot_be_used_is_refused_and_not_recorded() {
     for (name, bytes, why) in [
         ("copy", NO_COPY, "locked against copying"),
         ("password", PASSWORD, "locked with a password"),
-        ("other", b"BOOKMOBI", "not a PDF or an EPUB"),
+        ("other", b"BOOKMOBI", "not a PDF, an EPUB"),
         ("damaged", b"PK\x03\x04", "damaged EPUB"),
         ("archive", &archive(&[("a.txt", "a")]), "not an EPUB"),
         (
@@ -324,6 +324,43 @@ fn an_epub_becomes_chapters_sections_links_and_names() {
     assert_eq!(edges.iter().filter(|e| e["kind"] == "repeats").count(), 2);
     assert!(chunks.iter().any(|c| c["of"] == *retry));
     assert_eq!(gaps, [json!({"file": cover, "reason": "no readable text"})]);
+}
+
+#[test]
+fn a_zip_of_web_pages_becomes_pages_sections_and_links() {
+    let index = "<!DOCTYPE html><html><head><title>Hidden</title>\
+        <script>if (a < b && c > d) { document.write('<h1>Nope</h1>'); }</script>\
+        <style>p > a { color: red }</style></head><body>\
+        <h1>SQLite Documentation</h1><p>Read <a href=\"lang_select.html#where\">WHERE</a> first.<br>\
+        <p>Then the rest.</body></html>";
+    let select = format!(
+        "<html><body><h1>SELECT</h1><p>{LONG}<h2 id=\"where\">The WHERE clause</h2>\
+         <p>Filters rows &nbsp;one by one.</body></html>"
+    );
+    let bytes = archive(&[
+        ("sqlite-doc/lang_select.html", &select),
+        ("sqlite-doc/images/logo.png", "png"),
+        ("sqlite-doc/index.html", index),
+    ]);
+    let files = [file("sqlite", "docs.zip", Content::Book(bytes))];
+    let rows = graph::build(&files).unwrap();
+    assert!(!rows
+        .iter()
+        .any(|t| t.contains("Hidden") || t.contains("Nope")));
+    let [nodes, edges, gaps, _, _] = rows.map(|t| parse(&t));
+    let [first, second] =
+        ["index.html", "lang_select.html"].map(|n| format!("docs.zip/sqlite-doc/{n}"));
+    let pages: Vec<_> = nodes.iter().filter(|n| n["kind"] == "page").collect();
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert_eq!(pages[0]["id"], *first);
+    assert_eq!(pages[1]["id"], *second);
+    let heading = format!("{first}#sqlite-documentation");
+    let clause = format!("{second}#the-where-clause");
+    assert!(nodes.iter().any(|n| n["id"] == *clause));
+    assert!(edges
+        .iter()
+        .any(|e| e["from"] == *heading && e["kind"] == "links_to" && e["to"] == *clause));
+    assert_eq!(gaps, Vec::<Value>::new());
 }
 
 #[test]
