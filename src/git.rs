@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::graph::Content;
+use crate::model::Paths;
 
 fn run(folder: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
@@ -217,16 +218,15 @@ pub fn history(store: &Path, location: &str, branch: &str) -> Result<Vec<(String
         .collect()
 }
 
-/// Every file in a folder of a commit, with its path in that folder. An empty folder name means the
-/// whole commit.
+/// The wanted files of a commit, each with the name it gets in the graph.
 ///
 /// # Errors
-/// When the commit or the folder cannot be obtained.
+/// When the commit cannot be obtained, or has none of the files of a wanted path.
 pub fn files(
     contents: &Path,
     location: &str,
     commit: &str,
-    folder: &str,
+    paths: &Paths,
 ) -> Result<Vec<(String, Content)>, String> {
     if run(contents, &["cat-file", "-e", &format!("{commit}^{{tree}}")]).is_err() {
         run(
@@ -242,15 +242,16 @@ pub fn files(
             ],
         )?;
     }
-    let tree = format!("{commit}:{folder}");
-    let list = run(contents, &["ls-tree", "-r", "-z", "--full-tree", &tree])?;
+    let list = run(contents, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
+    let (facts, files): (Vec<&str>, Vec<&str>) = list
+        .split_terminator('\0')
+        .map(|entry| entry.split_once('\t'))
+        .collect::<Option<_>>()
+        .ok_or("git gave an unexpected list of files.")?;
     let mut found = Vec::new();
     let mut wanted = Vec::new();
-    for entry in list.split_terminator('\0') {
-        let (facts, path) = entry
-            .split_once('\t')
-            .ok_or("git gave an unexpected list of files.")?;
-        let facts: Vec<&str> = facts.split(' ').collect();
+    for (number, name) in paths.pick(&files)? {
+        let facts: Vec<&str> = facts[number].split(' ').collect();
         let [mode, _, id] = facts[..] else {
             return Err("git gave an unexpected list of files.".to_owned());
         };
@@ -262,7 +263,7 @@ pub fn files(
                 Content::Bytes(Vec::new())
             }
         };
-        found.push((path.to_owned(), content));
+        found.push((name.to_owned(), content));
     }
     let ids: String = wanted.iter().flat_map(|(_, id)| [id, "\n"]).collect();
     let bytes = objects(contents, ids)?;

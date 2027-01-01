@@ -113,11 +113,12 @@ def check(sources):
     clean = []
     for source in sources:
         if not isinstance(source, dict) or not all(
-            isinstance(v, str) for v in source.values() if v is not None
+            isinstance(v, str) for k, v in source.items() if v is not None and k != "path"
         ):
             raise Refused("A source is an object whose values are text.")
-        source = {k: v.strip() for k, v in source.items() if v and v.strip()}
-        if extra := source.keys() - {"repo", "path", "tag", "branch"}:
+        path = folders(source.get("path"))
+        source = {k: v.strip() for k, v in source.items() if k != "path" and v and v.strip()}
+        if extra := source.keys() - {"repo", "tag", "branch"}:
             raise Refused(f"A source has no {sorted(extra)[0]}.")
         repo = source.get("repo", "").rstrip("/").removesuffix(".git")
         if not REPO.fullmatch(repo):
@@ -126,9 +127,6 @@ def check(sources):
             raise Refused(f"{repo} is listed twice.")
         if "tag" in source and "branch" in source:
             raise Refused(f"{repo} needs either a tag or a branch, not both.")
-        path = source.get("path", ".")
-        if path.startswith("/") or ".." in path.split("/") or not TEXT.fullmatch(path):
-            raise Refused("A folder must be inside the repository, such as src, or . for all of it.")
         rule = {k: source[k] for k in ("tag", "branch") if k in source}
         if not all(TEXT.fullmatch(text) for text in rule.values()):
             raise Refused(f"The tag or branch of {repo} holds a character it may not have.")
@@ -158,6 +156,23 @@ def check(sources):
             branch = expand(source["branch"], version)
             raise Refused(f"{source['repo']} has no branch named {branch}.")
     return clean
+
+
+def folders(path):
+    """What to read of a repository: one folder or file, or a list of them."""
+    several = isinstance(path, list)
+    paths = path if several else [path or "."]
+    if not paths or not all(isinstance(p, str) for p in paths):
+        raise Refused("A folder to read is text, or a list of texts.")
+    paths = [p.strip() for p in paths]
+    if not several:
+        paths = [paths[0] or "."]
+    for p in paths:
+        # A * stands for any one name, so it is never part of a name.
+        plain = all(part == "*" or "*" not in part for part in p.split("/"))
+        if p.startswith("/") or ".." in p.split("/") or not plain or not TEXT.fullmatch(p.replace("*", "x")):
+            raise Refused("A folder must be inside the repository, such as src, or . for all of it.")
+    return paths if several else paths[0]
 
 
 def look(repo):

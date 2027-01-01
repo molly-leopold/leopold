@@ -367,7 +367,7 @@ mod tests {
         let new = New::read(&args).unwrap();
         let sources = model::sources(&new.sources()).unwrap();
         assert_eq!(sources[0].rule(), Ok(model::Rule::Tag("{version}")));
-        assert_eq!(sources[0].path, "src");
+        assert_eq!(sources[0].path, model::Paths::One("src".to_owned()));
         assert_eq!(sources[1].rule(), Ok(model::Rule::Branch("{major}.x")));
     }
 

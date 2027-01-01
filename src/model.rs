@@ -1,5 +1,7 @@
 //! What a project records, and the rules that turn a version number into exact commits.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 /// One source of a project: a folder of a repository, or a book.
@@ -7,11 +9,63 @@ use serde::Deserialize;
 pub struct Source {
     /// Its public address. A book can have an ISBN instead, such as `isbn:9781484200773`.
     pub repo: String,
-    /// The folder to read. A book has none.
-    pub path: String,
+    /// What to read of the repository. Nothing for a book.
+    pub path: Paths,
     pub tag: Option<String>,
     pub branch: Option<String>,
     pub book: bool,
+}
+
+/// The part of a repository to read, as [`folder`] gives each name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Paths {
+    /// One folder or file. The files in a folder are named from that folder.
+    One(String),
+    /// Several folders and files. Every file is named from the top of the repository. A `*` stands for
+    /// any one folder or file name.
+    Many(Vec<String>),
+}
+
+impl Paths {
+    /// The files to read and the names they get, from the paths of every file in the repository.
+    ///
+    /// # Errors
+    /// When nothing has one of the paths.
+    pub fn pick<'a>(&self, files: &[&'a str]) -> Result<Vec<(usize, &'a str)>, String> {
+        let (wanted, whole) = match self {
+            Self::One(path) => (std::slice::from_ref(path), false),
+            Self::Many(paths) => (&paths[..], true),
+        };
+        let mut found = BTreeMap::new();
+        for path in wanted {
+            let mut any = false;
+            for (number, file) in files.iter().enumerate() {
+                if let Some(rest) = inside(path, file) {
+                    any = true;
+                    // A file that is asked for by its own path has nothing left, so it keeps its path.
+                    let name = if whole || rest.is_empty() { file } else { rest };
+                    found.insert(number, name);
+                }
+            }
+            if !any && !path.is_empty() {
+                return Err(format!("It has no {path}."));
+            }
+        }
+        Ok(found.into_iter().collect())
+    }
+}
+
+/// What is left of a file's path after the folder it is asked for by, or nothing when it is not in it.
+fn inside<'a>(folder: &str, file: &'a str) -> Option<&'a str> {
+    let mut rest = file;
+    for part in folder.split('/').filter(|p| !p.is_empty()) {
+        let (first, after) = rest.split_once('/').unwrap_or((rest, ""));
+        if first.is_empty() || (part != "*" && part != first) {
+            return None;
+        }
+        rest = after;
+    }
+    Some(rest)
 }
 
 /// The exact content of one source in a version.
@@ -37,10 +91,36 @@ struct Sources {
 #[serde(deny_unknown_fields)]
 struct SourceRow {
     repo: Option<String>,
-    path: Option<String>,
+    path: Option<PathRow>,
     tag: Option<String>,
     branch: Option<String>,
     file: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "path must be text or a list of texts")]
+enum PathRow {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl PathRow {
+    fn check(&self) -> Result<Paths, String> {
+        match self {
+            Self::One(path) if path.split('/').any(|part| part == "*") => {
+                Ok(Paths::Many(vec![folder(path)?]))
+            }
+            Self::One(path) => folder(path).map(Paths::One),
+            Self::Many(paths) if paths.is_empty() => {
+                Err("path is an empty list. Write . for all of the repository.".to_owned())
+            }
+            Self::Many(paths) => paths
+                .iter()
+                .map(|path| folder(path))
+                .collect::<Result<_, _>>()
+                .map(Paths::Many),
+        }
+    }
 }
 
 /// `releases.toml`, which Leopold adds to and a person may correct.
@@ -90,7 +170,7 @@ impl SourceRow {
         let source = match (self.repo, self.path, self.file) {
             (Some(repo), Some(path), None) => {
                 public_address("repo", &repo)?;
-                folder(&path)?;
+                let path = path.check()?;
                 Source {
                     repo,
                     path,
@@ -103,7 +183,7 @@ impl SourceRow {
                 book_address(&file)?;
                 Source {
                     repo: file,
-                    path: String::new(),
+                    path: Paths::Many(Vec::new()),
                     tag: None,
                     branch: None,
                     book: true,
@@ -274,7 +354,7 @@ pub fn book_name(address: &str) -> &str {
     address.rsplit('/').next().unwrap_or(address)
 }
 
-/// The folder of a repository to read, as git names it. The whole repository is an empty name. The
+/// The folder or file of a repository to read, as git names it. The whole repository is an empty name. The
 /// refusal never repeats the path, because it may be a private one.
 ///
 /// # Errors
@@ -287,7 +367,7 @@ pub fn folder(path: &str) -> Result<String, String> {
     let inside = !path.starts_with(['/', '~']) && !path.contains(['\\', ':', '\0']);
     if path.is_empty() || !inside || parts.contains(&"..") {
         return Err(
-            "path must be a folder inside the repository, such as src, or . for all of it."
+            "path must be a folder or file inside the repository, such as src, or . for all of it."
                 .to_owned(),
         );
     }
@@ -405,6 +485,46 @@ mod tests {
 
     fn source(repo: &str, rule: &str) -> String {
         format!("[[source]]\nrepo = \"{repo}\"\npath = \"src\"\n{rule}\n")
+    }
+
+    #[test]
+    fn several_folders_and_files_can_be_read() {
+        let files = [
+            "README.md",
+            "a/src/x.php",
+            "a/tests/x.php",
+            "b/src/x.php",
+            "src/a/y.php",
+            "srcs/z.php",
+        ];
+        let pick = |path: &str| {
+            let text = format!(
+                "[[source]]\nrepo = \"https://e.com/a\"\npath = {path}\ntag = \"{{version}}\"\n"
+            );
+            sources(&text).map(|s| {
+                let picked = s[0].path.pick(&files);
+                picked.map(|p| p.into_iter().map(|(_, name)| name).collect::<Vec<_>>())
+            })
+        };
+        assert_eq!(pick("\"src\""), Ok(Ok(vec!["a/y.php"])));
+        assert_eq!(pick("\"README.md\""), Ok(Ok(vec!["README.md"])));
+        assert_eq!(pick("\".\"").unwrap().unwrap().len(), files.len());
+        let all = Ok(Ok(vec![
+            "README.md",
+            "a/src/x.php",
+            "b/src/x.php",
+            "src/a/y.php",
+        ]));
+        assert_eq!(pick("[\"*/src\", \"README.md\", \"src\", \"src/a\"]"), all);
+        assert_eq!(
+            pick("\"*/src\""),
+            Ok(Ok(vec!["a/src/x.php", "b/src/x.php"]))
+        );
+        assert_eq!(
+            pick("[\"src\", \"docs\"]"),
+            Ok(Err("It has no docs.".to_owned()))
+        );
+        assert!(pick("[]").is_err() && pick("[\"../src\"]").is_err() && pick("3").is_err());
     }
 
     #[test]
