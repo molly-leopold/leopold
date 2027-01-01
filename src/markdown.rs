@@ -32,11 +32,11 @@ pub struct Page {
     pub code: Vec<(Code, At)>,
 }
 
-struct Heading {
-    level: usize,
-    start: usize,
-    text: String,
-    anchor: Option<String>,
+pub(crate) struct Heading {
+    pub level: usize,
+    pub start: usize,
+    pub text: String,
+    pub anchor: Option<String>,
 }
 
 #[must_use]
@@ -116,7 +116,7 @@ pub fn read(text: &str) -> Page {
     page
 }
 
-fn sections(text: &str, headings: &[Heading], page: &mut Page) {
+pub(crate) fn sections(text: &str, headings: &[Heading], page: &mut Page) {
     let mut used = HashSet::new();
     let mut parents: Vec<usize> = Vec::new();
     for (i, heading) in headings.iter().enumerate() {
@@ -170,6 +170,21 @@ pub(crate) fn slug(heading: &str) -> String {
     } else {
         name
     }
+}
+
+/// The path that a link in a file of this folder leads to.
+pub(crate) fn join(folder: &str, path: &str) -> String {
+    let mut parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 /// The values of `name` and `id` in a piece of HTML.

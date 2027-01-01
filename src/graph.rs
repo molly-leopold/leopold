@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
-use crate::markdown::{self, Code, Page};
+use crate::epub::{self, Chapter, Places};
+use crate::markdown::{self, join, Code, Page};
 use crate::pdf::{self, Pdf};
 use crate::php::{self, Php};
 use crate::text::{self, At, Token};
@@ -53,15 +54,7 @@ struct Edge<'a> {
     from: &'a str,
     kind: &'a str,
     to: &'a str,
-    at: At,
-}
-
-/// The edge from a page of a book to a section. It has no place when the page has no text.
-#[derive(Serialize)]
-struct Contains<'a> {
-    from: &'a str,
-    kind: &'a str,
-    to: &'a str,
+    /// In a book, a link or a section may hold no text, such as a picture, and then it has no place.
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<At>,
 }
@@ -126,6 +119,8 @@ struct Read<'a> {
     repo: &'a str,
     path: &'a str,
     text: &'a str,
+    /// Where the text stands in the file, when the file holds more than the text.
+    places: Option<&'a Places>,
     tokens: Vec<Token>,
     parsed: Parsed,
     /// The file itself, then everything in it.
@@ -144,6 +139,18 @@ impl Read<'_> {
             .min_by_key(|i| i.at[1] - i.at[0]);
         &holder.unwrap_or(&self.items[0]).id
     }
+
+    /// The place in the file of a place in the text.
+    fn place(&self, at: At) -> Option<At> {
+        self.places.map_or(Some(at), |places| places.in_file(at))
+    }
+
+    fn item_place(&self, item: &Item) -> Option<At> {
+        match self.places {
+            Some(places) if item.parent.is_none() => Some([0, places.size]),
+            _ => self.place(item.at),
+        }
+    }
 }
 
 /// Builds the text of each of the [`FILES`].
@@ -160,20 +167,25 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
         books.push(book(id, file, &mut nodes, &mut edges, &mut gaps)?);
     }
     let mut read = Vec::new();
-    for ((id, file), book) in named.into_iter().zip(&books) {
+    for ((id, file), book) in named.into_iter().zip(&mut books) {
         if let Some(pages) = book {
-            read.extend(pages.iter().map(|(id, text)| Read {
-                repo: &file.repo,
-                path: &file.path,
-                text,
-                tokens: text::tokens(text),
-                parsed: Parsed::Printed,
-                items: vec![Item {
-                    id: id.clone(),
-                    kind: "page",
-                    at: [0, text.len()],
-                    parent: None,
-                }],
+            read.extend(pages.iter_mut().map(|page| {
+                let parsed = page.chapter.take().map_or(Parsed::Printed, Parsed::Page);
+                let page = &*page;
+                Read {
+                    repo: &file.repo,
+                    path: page.path.as_deref().unwrap_or(&file.path),
+                    text: &page.text,
+                    places: page.places.as_ref(),
+                    tokens: text::tokens(&page.text),
+                    parsed,
+                    items: vec![Item {
+                        id: page.id.clone(),
+                        kind: "page",
+                        at: [0, page.text.len()],
+                        parent: None,
+                    }],
+                }
             }));
             continue;
         }
@@ -236,6 +248,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
             repo: &file.repo,
             path: &file.path,
             text,
+            places: None,
             tokens: text::tokens(text),
             parsed,
             items: vec![Item {
@@ -253,7 +266,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
             nodes.add(&Node {
                 id: &item.id,
                 kind: item.kind,
-                at: Some(item.at),
+                at: file.item_place(item),
                 text: None,
             })?;
             if let Some(parent) = item.parent {
@@ -262,7 +275,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
                     from,
                     kind: "contains",
                     to: &item.id,
-                    at: item.at,
+                    at: file.item_place(item),
                 })?;
             }
         }
@@ -274,38 +287,103 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
     Ok([nodes, edges, gaps, chunks, tokens].map(Rows::text))
 }
 
-/// Reads a PDF and adds its file, its sections and the pages that have no text. Gives the ID and the
-/// text of every other page, or nothing when the file is not a PDF.
+/// A part of a book that has text: one page of a PDF or one chapter of an EPUB.
+struct BookPage {
+    id: String,
+    text: String,
+    /// The path of a chapter, with the book as its first folder.
+    path: Option<String>,
+    places: Option<Places>,
+    chapter: Option<Page>,
+}
+
+enum Format {
+    Pdf,
+    Epub,
+}
+
+/// Says what kind of book some bytes are.
+fn format(bytes: &[u8]) -> Result<Format, &'static str> {
+    if pdf::is_pdf(bytes) {
+        Ok(Format::Pdf)
+    } else if epub::is_archive(bytes) {
+        Ok(Format::Epub)
+    } else {
+        Err("not a PDF or an EPUB")
+    }
+}
+
+/// Checks that a file is a book that may be read.
+///
+/// # Errors
+/// Says why it may not.
+pub fn check_book(bytes: &[u8]) -> Result<(), &'static str> {
+    match format(bytes)? {
+        Format::Pdf => pdf::check(bytes),
+        Format::Epub => epub::check(bytes),
+    }
+}
+
+/// Reads a book and adds the rows that do not come from its text. Gives every page that has text, or
+/// nothing when the file is not a book.
 fn book(
     id: &str,
     file: &File,
     nodes: &mut Rows,
     edges: &mut Rows,
     gaps: &mut Rows,
-) -> Result<Option<Vec<(String, String)>>, String> {
-    let bytes = match &file.content {
-        Content::Book(bytes) => bytes,
-        Content::Bytes(bytes) if pdf::is_pdf(bytes) => bytes,
+) -> Result<Option<Vec<BookPage>>, String> {
+    let (bytes, source) = match &file.content {
+        Content::Book(bytes) => (bytes, true),
+        Content::Bytes(bytes)
+            if pdf::is_pdf(bytes) || (has_end(&file.path, &["epub"]) && !bytes.is_empty()) =>
+        {
+            (bytes, false)
+        }
         _ => return Ok(None),
     };
-    let whole = Some([0, bytes.len()]);
-    let mut gap = |file: &str, at, reason| gaps.add(&Gap { file, at, reason });
-    let found = match pdf::read(bytes) {
-        Ok(found) => found,
-        Err(why) if matches!(file.content, Content::Book(_)) => {
-            return Err(format!("{} cannot be read: {why}.", file.repo));
-        }
-        Err(why) => {
-            gap(id, whole, why)?;
-            Pdf::default()
-        }
-    };
+    let at = Some([0, bytes.len()]);
     nodes.add(&Node {
         id,
         kind: "file",
-        at: whole,
+        at,
         text: None,
     })?;
+    let pages = match format(bytes) {
+        Ok(Format::Pdf) => match pdf::read(bytes) {
+            Ok(found) => Ok(printed(id, found, at, nodes, edges, gaps)?),
+            Err(why) => Err(why),
+        },
+        Ok(Format::Epub) => match epub::read(bytes) {
+            Ok(found) => Ok(chapters(id, file, found, at, nodes, gaps)?),
+            Err(why) => Err(why),
+        },
+        Err(why) => Err(why),
+    };
+    match pages {
+        Ok(pages) => Ok(Some(pages)),
+        Err(why) if source => Err(format!("{} cannot be read: {why}.", file.repo)),
+        Err(reason) => {
+            gaps.add(&Gap {
+                file: id,
+                at,
+                reason,
+            })?;
+            Ok(Some(Vec::new()))
+        }
+    }
+}
+
+/// Adds the sections of a PDF and its pages that have no text.
+fn printed(
+    id: &str,
+    found: Pdf,
+    whole: Option<At>,
+    nodes: &mut Rows,
+    edges: &mut Rows,
+    gaps: &mut Rows,
+) -> Result<Vec<BookPage>, String> {
+    let mut gap = |file: &str, at, reason| gaps.add(&Gap { file, at, reason });
     if found.lost {
         gap(id, None, "outline entry without a page")?;
     }
@@ -320,7 +398,7 @@ fn book(
             at,
             text: None,
         })?;
-        edges.add(&Contains {
+        edges.add(&Edge {
             from: &name(section.page),
             kind: "contains",
             to: &to,
@@ -346,10 +424,65 @@ fn book(
                 text: None,
             })?;
         } else {
-            pages.push((id, page.text));
+            pages.push(BookPage {
+                id,
+                text: page.text,
+                path: None,
+                places: None,
+                chapter: None,
+            });
         }
     }
-    Ok(Some(pages))
+    Ok(pages)
+}
+
+/// Adds the gaps of an EPUB and its chapters that have no text.
+fn chapters(
+    id: &str,
+    file: &File,
+    found: Vec<Chapter>,
+    whole: Option<At>,
+    nodes: &mut Rows,
+    gaps: &mut Rows,
+) -> Result<Vec<BookPage>, String> {
+    let empty = |c: &Chapter| c.text.is_empty() && c.gaps.iter().all(|g| g.1 == pdf::NO_TEXT);
+    let scan = found.iter().all(empty);
+    if scan {
+        gaps.add(&Gap {
+            file: id,
+            at: whole,
+            reason: pdf::NO_TEXT,
+        })?;
+    }
+    let mut pages = Vec::new();
+    for chapter in found {
+        let id = format!("{id}/{}", chapter.path);
+        for (at, reason) in chapter.gaps.iter().filter(|_| !scan) {
+            gaps.add(&Gap {
+                file: &id,
+                at: *at,
+                reason,
+            })?;
+        }
+        if chapter.text.is_empty() {
+            let size = chapter.places.size;
+            nodes.add(&Node {
+                id: &id,
+                kind: "page",
+                at: (size > 0).then_some([0, size]),
+                text: None,
+            })?;
+        } else {
+            pages.push(BookPage {
+                id,
+                text: chapter.text,
+                path: Some(format!("{}/{}", file.path, chapter.path)),
+                places: Some(chapter.places),
+                chapter: Some(chapter.page),
+            });
+        }
+    }
+    Ok(pages)
 }
 
 fn has_end(path: &str, ends: &[&str]) -> bool {
@@ -464,7 +597,7 @@ fn code_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
                 from: &file.items[0].id,
                 kind: "imports",
                 to,
-                at: *at,
+                at: Some(*at),
             })?;
         }
         // The types come first, in the order they were read, and the functions after them.
@@ -475,7 +608,7 @@ fn code_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
                     from: &item.id,
                     kind,
                     to,
-                    at: *at,
+                    at: Some(*at),
                 })?;
             }
         }
@@ -547,7 +680,7 @@ fn full_names(file: &Read, index: &Index, edges: &mut Rows) -> Result<(), String
                 from: file.holder(at),
                 kind: "names",
                 to,
-                at,
+                at: file.place(at),
             })?;
         }
     }
@@ -572,7 +705,7 @@ fn printed_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
                         from,
                         kind: "may_name",
                         to,
-                        at: name.at,
+                        at: file.place(name.at),
                     })?;
                 }
             }
@@ -583,7 +716,7 @@ fn printed_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
                     from,
                     kind: "may_name",
                     to,
-                    at: call.at,
+                    at: file.place(call.at),
                 })?;
             }
         }
@@ -608,7 +741,7 @@ fn page_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
                     from: file.holder(*at),
                     kind: "links_to",
                     to: &to,
-                    at: *at,
+                    at: file.place(*at),
                 })?;
             }
         }
@@ -624,7 +757,7 @@ fn page_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
                             from,
                             kind: "names",
                             to,
-                            at: short.at,
+                            at: file.place(short.at),
                         })?;
                     }
                     continue;
@@ -638,7 +771,7 @@ fn page_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
                             from,
                             kind: "may_name",
                             to,
-                            at: short.at,
+                            at: file.place(short.at),
                         })?;
                     }
                 }
@@ -652,7 +785,7 @@ fn page_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
                         from: file.holder(place),
                         kind: "may_name",
                         to,
-                        at: place,
+                        at: file.place(place),
                     })?;
                 }
             }
@@ -667,7 +800,7 @@ fn page_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
                         from,
                         kind: "names",
                         to,
-                        at: call.at,
+                        at: file.place(call.at),
                     })?;
                 } else if imported.is_none() {
                     for to in index.functions.get(call.name).into_iter().flatten() {
@@ -675,7 +808,7 @@ fn page_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
                             from,
                             kind: "may_name",
                             to,
-                            at: call.at,
+                            at: file.place(call.at),
                         })?;
                     }
                 }
@@ -733,20 +866,6 @@ fn target(file: &Read, address: &str, paths: &HashMap<(&str, &str), &Read>) -> O
     ))
 }
 
-fn join(folder: &str, path: &str) -> String {
-    let mut parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            _ => parts.push(part),
-        }
-    }
-    parts.join("/")
-}
-
 /// Writes the repeated passages, and gives the chunks and the word counts of what is left.
 fn passages(read: &[Read], nodes: &mut Rows, edges: &mut Rows) -> Result<[Rows; 2], String> {
     let texts: Vec<(&str, &[Token])> = read.iter().map(|f| (f.text, &f.tokens[..])).collect();
@@ -767,7 +886,7 @@ fn passages(read: &[Read], nodes: &mut Rows, edges: &mut Rows) -> Result<[Rows; 
                 from,
                 kind: "repeats",
                 to: id,
-                at: *at,
+                at: read[*file].place(*at),
             })?;
             cut[*file].insert(at[0], (at[1], i == 0));
         }
@@ -800,11 +919,13 @@ fn passages(read: &[Read], nodes: &mut Rows, edges: &mut Rows) -> Result<[Rows; 
         for run in kept.chunk_by(|a, b| a.0 == b.0) {
             let tokens: Vec<Token> = run.iter().map(|(_, t)| *t).collect();
             for (at, tokens) in text::chunks(&tokens) {
-                chunks.add(&Chunk {
-                    of: run[0].0,
-                    at,
-                    tokens,
-                })?;
+                if let Some(at) = file.place(at) {
+                    chunks.add(&Chunk {
+                        of: run[0].0,
+                        at,
+                        tokens,
+                    })?;
+                }
             }
         }
     }
