@@ -77,8 +77,8 @@ def edit(name, given):
     old = now.pop(name, None)
     if old is None:
         raise Refused(f"There is no tracked project named {name}.", 404)
-    # Books have no releases to follow, so they are not edited here. They stay as they are.
-    books = [s for s in old["sources"] if "file" in s]
+    # Books and websites have no releases to follow, so they are not edited here. They stay as they are.
+    books = [s for s in old["sources"] if "file" in s or "site" in s]
     sources = check(given.get("sources"))
     unused(next(s["repo"] for s in sources if "tag" in s), now)
     sources += books

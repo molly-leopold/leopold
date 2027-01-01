@@ -14,7 +14,10 @@ use zip::ZipArchive;
 use crate::markdown::{self, Code, Heading, Page};
 use crate::pdf::NO_TEXT;
 use crate::text::At;
+use crate::web::{self, Rules};
 
+/// Signs that a web page puts after a heading, as a link to it.
+const MARKS: [&str; 4] = ["#", "¶", "§", "🔗"];
 const DAMAGED: &str = "damaged EPUB";
 const NOT_EPUB: &str = "not an EPUB";
 const LOCKED: &str = "locked with a password";
@@ -62,6 +65,15 @@ impl Run {
 }
 
 impl Places {
+    /// The places of a text that is its whole file.
+    pub(crate) fn whole(size: usize) -> Self {
+        let at = [0, size];
+        Places {
+            size,
+            runs: vec![Run { text: at, file: at }],
+        }
+    }
+
     /// The place in the file of a place in the text, without the spaces around it. Nothing when it
     /// holds no text.
     #[must_use]
@@ -102,6 +114,17 @@ impl Places {
 #[must_use]
 pub fn is_archive(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK\x03\x04")
+}
+
+/// True when an archive says that it is an EPUB, and is not just a folder of files.
+#[must_use]
+pub fn is_epub(bytes: &[u8]) -> bool {
+    is_archive(bytes)
+        && ZipArchive::new(Cursor::new(bytes)).map_or(true, |mut archive| {
+            ["META-INF/container.xml", "mimetype"]
+                .iter()
+                .any(|name| !matches!(archive.by_name(name), Err(ZipError::FileNotFound)))
+        })
 }
 
 /// Checks that a file is an EPUB that may be read, without reading its chapters.
@@ -214,9 +237,9 @@ impl<'a> Book<'a> {
 }
 
 /// The start of an element, without what it holds.
-struct Element {
-    name: String,
-    values: Vec<(String, String)>,
+pub(crate) struct Element {
+    pub name: String,
+    pub values: Vec<(String, String)>,
 }
 
 impl Element {
@@ -232,9 +255,15 @@ impl Element {
         }
     }
 
-    fn value(&self, name: &str) -> Option<&str> {
+    pub fn value(&self, name: &str) -> Option<&str> {
         let found = self.values.iter().find(|(key, _)| key == name);
         found.map(|(_, value)| value.as_str())
+    }
+
+    /// True when its `class` has one of these words.
+    pub fn is(&self, classes: &[&str]) -> bool {
+        self.value("class")
+            .is_some_and(|c| c.split_whitespace().any(|word| classes.contains(&word)))
     }
 }
 
@@ -280,7 +309,7 @@ fn plain(value: &str) -> String {
 }
 
 /// An address with `%20` and the like written out.
-fn decode(address: &str) -> String {
+pub(crate) fn decode(address: &str) -> String {
     let mut bytes = Vec::new();
     let mut rest = address.as_bytes();
     while let Some((first, after)) = rest.split_first() {
@@ -321,7 +350,7 @@ fn breaks(name: &str) -> Break {
 }
 
 /// Parts of a chapter that a reader does not see.
-fn hidden(name: &str) -> bool {
+pub(crate) fn hidden(name: &str) -> bool {
     matches!(name, "head" | "script" | "style" | "template")
 }
 
@@ -335,14 +364,19 @@ fn level(name: &str) -> Option<usize> {
 /// An element that has started and not ended.
 struct Open {
     element: Element,
+    /// True when a reader does not see what it holds.
+    hidden: bool,
     /// Where it starts in the text.
     start: usize,
     /// The words of the pictures in it.
     pictures: String,
+    /// The name that a heading of a web page uses in a link to itself.
+    own: Option<String>,
 }
 
+/// Collects the text of a chapter or a web page as its elements start and end.
 #[derive(Default)]
-struct Writer {
+pub(crate) struct Writer {
     text: String,
     places: Places,
     next: Break,
@@ -351,6 +385,20 @@ struct Writer {
     anchors: HashMap<String, usize>,
     page: Page,
     draws: bool,
+    /// The rules for web pages, when this is one.
+    pub web: Option<Rules>,
+}
+
+/// A chapter of this size that cannot be read, and why.
+pub(crate) fn unread(size: usize, why: &'static str) -> Chapter {
+    Chapter {
+        places: Places {
+            size,
+            runs: Vec::new(),
+        },
+        gaps: vec![((size > 0).then_some([0, size]), why)],
+        ..Chapter::default()
+    }
 }
 
 /// Reads one file of XHTML.
@@ -399,33 +447,61 @@ pub fn chapter(file: &str) -> Chapter {
             }
         }
     }
-    while !writer.open.is_empty() {
-        writer.close();
-    }
-    if writer.text.is_empty() && writer.draws {
-        gaps.push((None, NO_TEXT));
-    }
-    writer.places.size = file.len();
-    markdown::sections(&writer.text, &writer.headings, &mut writer.page);
-    // A link in a book uses the names that the file gives, and not the words of a heading.
-    writer.page.anchors = writer.anchors;
-    Chapter {
-        path: String::new(),
-        text: writer.text,
-        places: writer.places,
-        page: writer.page,
-        gaps,
-    }
+    writer.finish(file.len(), gaps)
 }
 
 impl Writer {
+    /// Ends every element and gives the chapter. `size` is the size of its file.
+    pub fn finish(mut self, size: usize, mut gaps: Vec<(Option<At>, &'static str)>) -> Chapter {
+        while !self.open.is_empty() {
+            self.close();
+        }
+        if self.text.is_empty() && (self.draws || self.web.is_some()) {
+            gaps.push((None, NO_TEXT));
+        }
+        self.places.size = size;
+        markdown::sections(&self.text, &self.headings, &mut self.page);
+        // A link in a book uses the names that the file gives, and not the words of a heading.
+        self.page.anchors = self.anchors;
+        Chapter {
+            path: String::new(),
+            text: self.text,
+            places: self.places,
+            page: self.page,
+            gaps,
+        }
+    }
+
     fn inside(&self, test: impl Fn(&str) -> bool) -> bool {
         self.open.iter().any(|o| test(&o.element.name))
     }
 
-    fn start(&mut self, element: Element) {
+    /// True when a reader does not see what stands here, or in this element, which is not among the open
+    /// ones.
+    fn unseen(&self, element: Option<&Element>) -> bool {
+        let mut around = self.open.iter().map(|o| &o.element).chain(element);
+        self.open.iter().any(|o| o.hidden)
+            || self
+                .web
+                .as_ref()
+                .is_some_and(|w| !around.any(|e| w.holds_text(e)))
+    }
+
+    /// The name of the element that started last.
+    pub fn last(&self) -> Option<&str> {
+        self.open.last().map(|o| o.element.name.as_str())
+    }
+
+    pub fn start(&mut self, element: Element) {
         let name = element.name.as_str();
-        if !hidden(name) && !self.inside(hidden) {
+        let hide = hidden(name) || self.web.as_ref().is_some_and(|w| w.hides(&element));
+        if let (true, Some(link)) = (self.web.is_some() && name == "a", element.value("href")) {
+            let heading = self.open.iter_mut().find(|o| level_of(&o.element.name));
+            if let (Some(heading), Some(anchor)) = (heading, link.strip_prefix('#')) {
+                heading.own = Some(decode(anchor)).filter(|a| !a.is_empty());
+            }
+        }
+        if !hide && !self.unseen(Some(&element)) {
             self.pause(breaks(name));
             let start = self.text.len();
             let own = (name == "a").then(|| element.value("name")).flatten();
@@ -446,14 +522,16 @@ impl Writer {
             }
         }
         self.open.push(Open {
+            hidden: hide,
             element,
             start: self.text.len(),
             pictures: String::new(),
+            own: None,
         });
     }
 
     /// Ends an element, and those in it that were never ended.
-    fn end(&mut self, name: &str) {
+    pub fn end(&mut self, name: &str) {
         if let Some(from) = self.open.iter().rposition(|o| o.element.name == name) {
             while self.open.len() > from {
                 self.close();
@@ -466,7 +544,7 @@ impl Writer {
             return;
         };
         let element = &open.element;
-        if hidden(&element.name) || self.inside(hidden) {
+        if open.hidden || self.unseen(Some(element)) {
             return;
         }
         let at = [open.start, self.text.len()];
@@ -474,38 +552,109 @@ impl Writer {
         let empty = text.trim().is_empty();
         if let Some(level) = level(&element.name) {
             let words = if empty { &open.pictures } else { text };
-            let words: Vec<&str> = words.split_whitespace().collect();
-            if !words.is_empty() && !self.inside(level_of) {
+            let mut words: Vec<&str> = words.split_whitespace().collect();
+            let mut anchor = None;
+            if self.web.is_some() {
+                while words.last().is_some_and(|w| MARKS.contains(w)) {
+                    words.pop();
+                }
+                anchor = self.anchor(&open);
+            }
+            // A page of the PHP manual can name two functions that do the same, one heading after the other.
+            let again = element.is(&["refname"]) && !self.headings.is_empty();
+            if !words.is_empty() && !self.inside(level_of) && !again {
                 self.headings.push(Heading {
                     level,
                     start: at[0],
                     text: words.join(" "),
-                    anchor: None,
+                    anchor,
                 });
             }
         }
         match element.name.as_str() {
             "a" => {
-                if let Some(address) = element.value("href") {
+                // A heading of a web page often links to itself.
+                let own = |address: &str| {
+                    self.web.is_some() && address.starts_with('#') && self.inside(level_of)
+                };
+                if let Some(address) = element.value("href").filter(|a| !own(a)) {
                     self.page.links.push((decode(address), at));
                 }
             }
             "pre" if !empty => {
-                if php(&open.element) {
+                let php = match &self.web {
+                    Some(_) => web::php(&open.element, self.open.iter().rev().map(|o| &o.element)),
+                    None => php(&open.element),
+                };
+                if php {
                     self.page.code.push((Code::Php, at));
                 }
             }
             "code" | "tt" => {
                 if let Some(block) = self.open.iter_mut().find(|o| o.element.name == "pre") {
                     // The language of a block is often written on the code in it.
-                    block.element.values.extend(open.element.values);
-                } else if !empty {
+                    block
+                        .element
+                        .values
+                        .extend(open.element.values.iter().cloned());
+                } else if !empty && !element.is(&["parameter"]) {
                     self.page.code.push((Code::Inline, at));
                 }
             }
             _ => {}
         }
+        if self.web.is_some() {
+            let around = self.open.iter().map(|o| &o.element);
+            web::declare(
+                &open.element,
+                &self.text,
+                at,
+                around,
+                &mut self.page.declared,
+            );
+        }
         self.pause(breaks(&open.element.name));
+    }
+
+    /// The name that a web page gives a heading: its own, one in it, or that of the part it opens.
+    fn anchor(&self, heading: &Open) -> Option<String> {
+        let id = |o: &Open| {
+            o.element
+                .value("id")
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        };
+        let inner = || {
+            let mut inner: Vec<&String> = self
+                .anchors
+                .iter()
+                .filter(|(name, at)| {
+                    **at >= heading.start
+                        && **at < self.text.len()
+                        && !self
+                            .open
+                            .iter()
+                            .any(|o| o.element.value("id") == Some(name.as_str()))
+                })
+                .map(|(name, _)| name)
+                .collect();
+            inner.sort_unstable();
+            inner.first().map(|name| (*name).clone())
+        };
+        let outer = || {
+            let opens = self
+                .open
+                .iter()
+                .rev()
+                .take_while(|o| o.start == heading.start);
+            opens
+                .filter(|o| !matches!(o.element.name.as_str(), "html" | "body" | "main"))
+                .find_map(id)
+        };
+        id(heading)
+            .or_else(|| heading.own.clone())
+            .or_else(inner)
+            .or_else(outer)
     }
 
     fn pause(&mut self, next: Break) {
@@ -519,8 +668,8 @@ impl Writer {
     }
 
     /// Adds text that the file holds as it is. Spaces count as they are only in a block of code.
-    fn words(&mut self, (words, start): (&str, usize)) {
-        if self.inside(hidden) {
+    pub fn words(&mut self, (words, start): (&str, usize)) {
+        if self.unseen(None) {
             return;
         }
         let block = self.inside(|name| name == "pre");
@@ -530,8 +679,8 @@ impl Writer {
     }
 
     /// Adds text that the file writes as something else, such as `&amp;`.
-    fn sign(&mut self, text: &str, file: At) {
-        if self.inside(hidden) {
+    pub fn sign(&mut self, text: &str, file: At) {
+        if self.unseen(None) {
             return;
         }
         let block = self.inside(|name| name == "pre");

@@ -180,7 +180,7 @@ pub fn publish(folder: &Path, slug: Option<&str>) -> Result<(), String> {
     git::push(folder)?;
     println!("published {}", git::head(folder)?);
     if model::sources(&sources)?.iter().all(|s| s.book) {
-        println!("not watched, because a book has no releases to follow");
+        println!("not watched, because books and websites have no releases to follow");
         return Ok(());
     }
     let Some((_, name)) = issue::slug(&origin).and_then(|slug| slug.split_once('/')) else {

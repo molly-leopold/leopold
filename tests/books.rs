@@ -193,9 +193,17 @@ fn a_book_that_cannot_be_used_is_refused_and_not_recorded() {
     for (name, bytes, why) in [
         ("copy", NO_COPY, "locked against copying"),
         ("password", PASSWORD, "locked with a password"),
-        ("other", b"BOOKMOBI", "not a PDF or an EPUB"),
+        (
+            "other",
+            b"BOOKMOBI",
+            "not a PDF, an EPUB or an archive of web pages",
+        ),
         ("damaged", b"PK\x03\x04", "damaged EPUB"),
-        ("archive", &archive(&[("a.txt", "a")]), "not an EPUB"),
+        (
+            "archive",
+            &archive(&[("a.txt", "a")]),
+            "an archive with no web pages",
+        ),
         (
             "locked",
             &locked("http://www.w3.org/2001/04/xmlenc#aes128-cbc"),

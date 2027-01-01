@@ -208,7 +208,7 @@ function detail() {
         ? make('a', { href: github ? c.repo.replace(/\.git$/, '') + '/tree/' + c.commit : address, target: '_blank', rel: 'noreferrer' }, short(address))
         : make('b', {}, address),
       make('code', { title: c.commit }, c.commit.slice(0, 12)),
-      book ? make('small', {}, 'Book, known by its SHA-256') : how && make('small', {}, how.tag ? 'Tag ' + expand(how.tag, r.version) : 'Branch ' + expand(how.branch, r.version) + (c.date === null ? ', matched by date' : ', matched by date to ' + day(c.date))),
+      book ? make('small', {}, how && how.site ? 'Website, as it was when imported' : 'Book, known by its SHA-256') : how && make('small', {}, how.tag ? 'Tag ' + expand(how.tag, r.version) : 'Branch ' + expand(how.branch, r.version) + (c.date === null ? ', matched by date' : ', matched by date to ' + day(c.date))),
       c.now && make('span', { class: 'alert' }, 'Now gives ', make('code', { title: c.now }, c.now.slice(0, 12))));
   };
   const date = (what, when) => make('div', { class: 'date' }, make('span', {}, what), make('span', {}, when));
@@ -240,7 +240,7 @@ function importForm() {
     const p = find(select.value), v = version.value.trim() || '…';
     error.textContent = p.error ?? '';
     plan.replaceChildren(make('h3', {}, 'Leopold will read'), ...p.sources.map((s) => make('div', { class: 'card' }, make('b', {}, short(isBook(s) ? expand(s.repo, v) : s.repo)),
-      make('small', {}, isBook(s) ? 'Book' : s.tag ? 'Tag ' + expand(s.tag, v) : 'Branch ' + expand(s.branch, v) + ', as it was on the release date'))),
+      make('small', {}, s.site ? 'Website, as it is now' : isBook(s) ? 'Book' : s.tag ? 'Tag ' + expand(s.tag, v) : 'Branch ' + expand(s.branch, v) + ', as it was on the release date'))),
     make('h3', {}, 'And write to'), make('div', { class: 'card' }, make('code', {}, shown(p.path) + '/' + v)));
   };
   select.onchange = version.oninput = update;

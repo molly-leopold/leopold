@@ -2,7 +2,7 @@
 
 Versioned, deterministic source and documentation graphs for citing every call in generated code.
 
-**Status:** Leopold finds the exact commits for a release, records them and builds the graph of the code, the documentation and books in PDF or EPUB. It does not search yet.
+**Status:** Leopold finds the exact commits for a release, records them and builds the graph of the code, the documentation, documentation websites and books in PDF or EPUB. It does not search yet.
 
 ## Use it
 
@@ -53,13 +53,45 @@ An ISBN has no address, so tell git where your copy is. Leopold reads it there a
 git config --local url."/path/to/book.epub".insteadOf "isbn:9781484200773"
 ```
 
-- `releases.toml` holds the SHA-256 of the book. When the file is another one later, Leopold says so and builds nothing.
+- `releases.toml` holds the SHA-256 of the book. Leopold keeps each download in `.git/leopold/books/` and builds a recorded version from there, also when the address gives another file later. Without that copy, it says so and builds nothing.
 - A project can list only books. The version is then any number you choose, such as `1.0`.
 - A book that needs a password or does not allow copying is refused. So is an EPUB with copy protection.
 - Some sites make their EPUB files again from time to time, such as Project Gutenberg. Keep the file you built from, because a new one has another SHA-256.
 - For a Kindle book, convert it to EPUB first.
 - A PDF or EPUB inside a repository needs no source. It is read with the rest.
 - Downloads need the `curl` program.
+
+## Add a documentation website
+
+Many projects offer their documentation as a download. Use that when there is one, because it is one file, and gentler on the site than reading every page. It is a source like a book, and may be a `.tar.gz` or a `.zip` of web pages:
+
+```toml
+[[source]]
+file = "https://www.php.net/distributions/manual/php_manual_en.tar.gz"
+```
+
+Otherwise, give the address of the site. It may hold `{version}` and `{major}`:
+
+```toml
+[[source]]
+site = "https://nodejs.org/api/"
+```
+
+- Leopold reads every page it can reach by links under that address, and nothing outside it. It follows `robots.txt`, reads one page at a time and waits at least half a second between two. A page that `robots.txt` or the site keeps closed is in `gaps.jsonl`.
+- A site is read as it is now, also for an old version, because a site does not keep its past. Use an address that holds the version when the site has one.
+- A website has no commits. Leopold saves a copy of the pages in `.git/leopold/books/`, and `releases.toml` holds the SHA-256 of that copy. The copy is never committed or published. Later builds of the version use it, so they give the same graph when the site has changed.
+- Keep that copy. On another machine, Leopold has to read the site again, and builds nothing if any page has changed. To use your copy there, tell git where it is, as for an ISBN:
+
+  ```
+  git config --local url."/path/to/copy".insteadOf "https://nodejs.org/api/"
+  ```
+
+- To read a site or a download again for the same version, delete its entry from `releases.toml`.
+- A site of more than 2,000 pages is refused. Give the address of a part of it.
+- A site that writes its pages in the browser has no text to read, and is refused. Links with a `?` are not followed.
+- Check that the terms of a site allow this before you add it.
+
+The PHP manual is large: about 80 MB of graph for each version. Make it a project of its own, and the names still match, because `Exception` has the same name in the graph of Laravel and in that of PHP.
 
 ## Start, publish and update a project
 
@@ -202,7 +234,10 @@ Some rules are easy to miss:
 - Each chapter of an EPUB is a page, named by its file in the book, such as `progit.epub/EPUB/ch02-git-basics-chapter.xhtml`. Every heading in it is a section, such as `progit.epub/EPUB/ch02-git-basics-chapter.xhtml#tagging`, and links start at the section, as in Markdown.
 - `at` in an EPUB counts in the file of the chapter, markup included. It starts and ends at words, so a section starts at the words of its heading. A link or section that is only a picture has no `at`.
 - An EPUB says what is code, so names in it follow the rules for Markdown. A block that names another language than PHP is passed over.
-- The graph holds no text of a book except headings, single words, and the first 8 tokens of a repeated passage.
+- A page of a website is named by its full address, such as `https://nodejs.org/api/path.html#pathbasenamepath-suffix`. One in an archive is named by its path in it, such as `php_manual_en.tar.gz/php-chunked-xhtml/function.strlen.html`. `at` counts in the HTML of the page.
+- Only the documentation on a web page counts, and not its menus, header and footer.
+- The PHP manual also gives items for the types, methods, properties and functions of PHP itself, such as `Exception` and `strlen`. `at` is where the page names it, and the page contains it. Constants, and properties that have no page of their own, are left out.
+- The graph holds no text of a book or a website except headings, single words, and the first 8 tokens of a repeated passage.
 
 ## Keep paths private
 
@@ -221,6 +256,6 @@ cargo test
 cargo test -- --ignored
 ```
 
-The second command uses the network to check six Laravel releases and the book Pro Git in both formats.
+The second command uses the network to check six Laravel releases, the book Pro Git in both formats and the Node.js manual.
 
 `python watch/test_watch.py` tests the check and the API.

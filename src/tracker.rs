@@ -265,6 +265,7 @@ pub struct Source {
     pub repo: String,
     pub tag: Option<String>,
     pub branch: Option<String>,
+    pub site: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -341,6 +342,7 @@ fn fill(path: &Path, seen: &mut Project) -> Result<(), String> {
                 repo: s.repo.clone(),
                 tag: s.tag.clone(),
                 branch: s.branch.clone(),
+                site: s.site,
             })
             .collect();
     }
@@ -425,6 +427,7 @@ mod tests {
                 repo: "https://example.com/a".into(),
                 commit: now.into(),
                 book: false,
+                site: false,
             },
             change,
         }
