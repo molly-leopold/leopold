@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use crate::code::Language;
 use crate::text::At;
 
 #[derive(Debug)]
@@ -18,8 +19,24 @@ pub struct Section {
 pub enum Code {
     /// Code inside a sentence.
     Inline,
-    /// A block of PHP, or a block that does not name its language.
+    /// A block that does not name its language.
+    Any,
+    /// A block of PHP.
     Php,
+    /// A block of another language that Leopold reads.
+    In(Language),
+}
+
+impl Code {
+    /// The code in a block with this label, when Leopold reads the language.
+    #[must_use]
+    pub fn of_label(label: &str) -> Option<Self> {
+        match label {
+            "" => Some(Self::Any),
+            "php" | "blade" => Some(Self::Php),
+            _ => Language::of_label(label).map(Self::In),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -88,8 +105,8 @@ pub fn read(text: &str) -> Page {
                         .unwrap_or_default(),
                     CodeBlockKind::Indented => "",
                 };
-                if matches!(language, "" | "php" | "blade") {
-                    page.code.push((Code::Php, at));
+                if let Some(code) = Code::of_label(language) {
+                    page.code.push((code, at));
                 }
             }
             Event::Code(code) => {

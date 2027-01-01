@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
+use crate::code::{self, Language, Layout, World};
 use crate::epub::{self, Chapter, Places};
 use crate::markdown::{self, join, Code, Page};
 use crate::pdf::{self, Pdf};
@@ -109,6 +110,8 @@ struct Item {
 
 enum Parsed {
     Php(Php),
+    /// Code in another language.
+    Code(code::Code),
     Page(Page),
     /// One page of a PDF.
     Printed,
@@ -166,6 +169,10 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
     for (id, file) in &named {
         books.push(book(id, file, &mut nodes, &mut edges, &mut gaps)?);
     }
+    let layout = Layout::new(files.iter().filter_map(|file| match &file.content {
+        Content::Bytes(bytes) => Some((file.repo.as_str(), file.path.as_str(), bytes.as_slice())),
+        _ => None,
+    }));
     let mut read = Vec::new();
     for ((id, file), book) in named.into_iter().zip(&mut books) {
         if let Some(pages) = book {
@@ -232,17 +239,22 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
             Parsed::Page(markdown::read(text))
         } else if is_php(&file.path) {
             Parsed::Php(php::read(text)?)
+        } else if let Some(language) = Language::of_file(&file.path) {
+            Parsed::Code(code::read(language, &file.repo, &file.path, text, &layout)?)
         } else {
             Parsed::Plain
         };
-        if let Parsed::Php(php) = &parsed {
-            for at in &php.gaps {
-                gaps.add(&Gap {
-                    file: &id,
-                    at: Some(*at),
-                    reason: "syntax",
-                })?;
-            }
+        let broken = match &parsed {
+            Parsed::Php(php) => &php.gaps[..],
+            Parsed::Code(code) => &code.gaps,
+            _ => &[],
+        };
+        for at in broken {
+            gaps.add(&Gap {
+                file: &id,
+                at: Some(*at),
+                reason: "syntax",
+            })?;
         }
         read.push(Read {
             repo: &file.repo,
@@ -260,7 +272,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
         });
     }
 
-    place_items(&mut read);
+    let world = place_items(&mut read);
     for file in &read {
         for item in &file.items {
             nodes.add(&Node {
@@ -280,9 +292,9 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
             }
         }
     }
-    code_edges(&read, &mut edges)?;
-    page_edges(&read, &mut edges)?;
-    printed_edges(&read, &mut edges)?;
+    code_edges(&read, &world, &mut edges)?;
+    page_edges(&read, &world, &mut edges)?;
+    printed_edges(&read, &world, &mut edges)?;
     let [chunks, tokens] = passages(&read, &mut nodes, &mut edges)?;
     Ok([nodes, edges, gaps, chunks, tokens].map(Rows::text))
 }
@@ -525,7 +537,7 @@ fn identify(files: &[File]) -> Vec<(String, &File)> {
 
 /// Gives every type, member and section its ID. When a name is declared again, as PHP allows inside
 /// conditions, the later ones get `~2`, `~3` and so on.
-fn place_items(read: &mut [Read]) {
+fn place_items(read: &mut [Read]) -> World {
     let mut used: HashMap<String, usize> = HashMap::new();
     let mut unique = |id: String| {
         let count = used.entry(id.clone()).or_default();
@@ -536,7 +548,7 @@ fn place_items(read: &mut [Read]) {
             format!("{id}~{count}")
         }
     };
-    for file in read {
+    for file in read.iter_mut() {
         match &file.parsed {
             Parsed::Php(php) => {
                 for found in &php.types {
@@ -582,13 +594,54 @@ fn place_items(read: &mut [Read]) {
                     });
                 }
             }
-            Parsed::Printed | Parsed::Plain => {}
+            Parsed::Code(_) | Parsed::Printed | Parsed::Plain => {}
         }
     }
+    let codes: Vec<(&str, &code::Code)> = read
+        .iter()
+        .filter_map(|file| match &file.parsed {
+            Parsed::Code(code) => Some((file.items[0].id.as_str(), code)),
+            _ => None,
+        })
+        .collect();
+    let (world, placed) = World::new(&codes, &mut unique);
+    let coded = read
+        .iter_mut()
+        .filter(|f| matches!(f.parsed, Parsed::Code(_)));
+    for (file, placed) in coded.zip(placed) {
+        file.items.extend(placed.into_iter().map(|item| Item {
+            id: item.id,
+            kind: item.kind,
+            at: item.at,
+            parent: Some(item.parent.map_or(0, |p| p + 1)),
+        }));
+    }
+    world
 }
 
-fn code_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
+/// Links each item of a file to what its code says it extends, holds, imports or names.
+fn linked(file: &Read, code: &code::Code, world: &World, edges: &mut Rows) -> Result<(), String> {
+    let links = std::iter::once(&code.links).chain(code.items.iter().map(|i| &i.links));
+    for (item, links) in file.items.iter().zip(links) {
+        for link in links {
+            if let Some(to) = world.id(code.language, &link.to) {
+                edges.add(&Edge {
+                    from: &item.id,
+                    kind: link.kind,
+                    to: &to,
+                    at: Some(link.at),
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn code_edges(read: &[Read], world: &World, edges: &mut Rows) -> Result<(), String> {
     for file in read {
+        if let Parsed::Code(code) = &file.parsed {
+            linked(file, code, world, edges)?;
+        }
         let Parsed::Php(php) = &file.parsed else {
             continue;
         };
@@ -689,7 +742,7 @@ fn full_names(file: &Read, index: &Index, edges: &mut Rows) -> Result<(), String
 
 /// Links the pages of books to the names on them. A short name stays uncertain, because a PDF does
 /// not say where code starts.
-fn printed_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
+fn printed_edges(read: &[Read], world: &World, edges: &mut Rows) -> Result<(), String> {
     let index = Index::new(read);
     for file in read {
         if !matches!(file.parsed, Parsed::Printed) {
@@ -697,6 +750,7 @@ fn printed_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
         }
         full_names(file, &index, edges)?;
         let from = &file.items[0].id;
+        named_edges(file, world.printed(file.text), edges)?;
         let (short, calls) = pdf::names(file.text);
         for name in short {
             for full in index.short.get(name.name).into_iter().flatten() {
@@ -724,7 +778,20 @@ fn printed_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
     Ok(())
 }
 
-fn page_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
+/// Links the code of a page to the names of languages other than PHP.
+fn named_edges(file: &Read, names: Vec<code::Named>, edges: &mut Rows) -> Result<(), String> {
+    for name in names {
+        edges.add(&Edge {
+            from: file.holder(name.at),
+            kind: if name.sure { "names" } else { "may_name" },
+            to: &name.to,
+            at: file.place(name.at),
+        })?;
+    }
+    Ok(())
+}
+
+fn page_edges(read: &[Read], world: &World, edges: &mut Rows) -> Result<(), String> {
     let index = Index::new(read);
     let paths: HashMap<(&str, &str), &Read> = read
         .iter()
@@ -748,6 +815,16 @@ fn page_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
         full_names(file, &index, edges)?;
         // A short name counts only in code, because words such as "Queue" are also plain English.
         for (code, place) in &page.code {
+            let inline = *code == Code::Inline;
+            let others = match code {
+                Code::Php => Vec::new(),
+                Code::In(language) => world.names(file.text, *place, Some(*language), inline)?,
+                Code::Any | Code::Inline => world.names(file.text, *place, None, inline)?,
+            };
+            named_edges(file, others, edges)?;
+            if matches!(code, Code::In(_)) {
+                continue;
+            }
             let names = markdown::names(file.text, *place);
             for short in &names.short {
                 let from = file.holder(short.at);

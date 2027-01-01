@@ -61,6 +61,22 @@ git config --local url."/path/to/book.epub".insteadOf "isbn:9781484200773"
 - A PDF or EPUB inside a repository needs no source. It is read with the rest.
 - Downloads need the `curl` program.
 
+## Languages
+
+Leopold reads the code of these languages. Any other file is in the graph as plain text.
+
+| Language | Files | A full name |
+| --- | --- | --- |
+| PHP | `.php` | `Illuminate\Queue\Worker::process` |
+| Go | `.go` | `net/http.Client.Do` |
+
+- For every language but PHP, `path` must be a folder that holds the file with the name of the package, such as `go.mod`. Use `path = "."` when in doubt. Without that file, a full name starts with the folder.
+- A Go package is not an item, because it has many files. An `imports` link ends at its import path.
+- Go does not write down which interfaces a type has, so there are no `implements` links in Go.
+- Files that the `go` tool passes over, such as those in `testdata`, are plain text.
+
+To add a language, see the top of `src/code.rs`.
+
 ## Start, publish and update a project
 
 These commands work through [`gh`](https://cli.github.com), GitHub's command-line tool. Run `gh auth login` once.
@@ -189,7 +205,10 @@ The fonts of the page, Hanken Grotesk and IBM Plex Mono, are under the SIL Open 
 Some rules are easy to miss:
 
 - A type, member or function starts at the `/** */` comment directly before it.
-- `imports` starts at the file, because that is where PHP writes `use`.
+- `imports` starts at the file, because that is where the code writes it.
+- A method that stands in another file than its type is contained by its own file. Its name says which type it belongs to.
+- In languages other than PHP, `may_name` is only for what code outside the package can use. A `names` link from code comes from its comment, such as `[Client.Do]` in Go.
+- In Go, a name in a block of code counts only with its package, such as `queue.Push`, because that is how Go writes it. It is `names` when the same block imports the package.
 - `names` means the text settles which item it is: it gives the full name, or the same block of code imports it. `may_name` is a short name, with one edge for each candidate.
 - A short name counts only inside code. A word alone in inline code, such as `dispatch`, may name every method or function called that.
 - When two sources have a file with the same path, its name starts with the address of its source.
@@ -201,7 +220,7 @@ Some rules are easy to miss:
 - A PDF does not say what is code. A short name on its pages is always `may_name`, and a type counts only when it cannot be plain English, such as `Queue::push` or `ServiceProvider`.
 - Each chapter of an EPUB is a page, named by its file in the book, such as `progit.epub/EPUB/ch02-git-basics-chapter.xhtml`. Every heading in it is a section, such as `progit.epub/EPUB/ch02-git-basics-chapter.xhtml#tagging`, and links start at the section, as in Markdown.
 - `at` in an EPUB counts in the file of the chapter, markup included. It starts and ends at words, so a section starts at the words of its heading. A link or section that is only a picture has no `at`.
-- An EPUB says what is code, so names in it follow the rules for Markdown. A block that names another language than PHP is passed over.
+- An EPUB says what is code, so names in it follow the rules for Markdown. A block in a language that Leopold does not read is passed over.
 - The graph holds no text of a book except headings, single words, and the first 8 tokens of a repeated passage.
 
 ## Keep paths private

@@ -151,7 +151,7 @@ fn inside_other(node: Node) -> bool {
 }
 
 /// A missing part has no width, so it is given the byte after it, or the last byte of the file.
-fn wide(at: At, length: usize) -> At {
+pub(crate) fn wide(at: At, length: usize) -> At {
     if at[0] < at[1] {
         at
     } else {

@@ -338,3 +338,43 @@ fn a_commit_that_cannot_be_obtained_is_named_and_changes_nothing() {
         before
     );
 }
+
+#[test]
+fn go_and_php_share_a_graph() {
+    let file = |path: &str, text: &str| File {
+        repo: "https://example.com/code".to_owned(),
+        path: path.to_owned(),
+        content: Content::Bytes(text.as_bytes().to_vec()),
+    };
+    let files = [
+        file("go.mod", "module example.com/app\n"),
+        file("queue/job.go", "package queue\n\nimport \"io\"\n\n// Job is what [Job.Run] runs.\ntype Job struct{ io.Reader }\n"),
+        file("queue/run.go", "package queue\n\nfunc (j *Job) Run() {}\nfunc (j *Job) Run() {}\n"),
+        file("queue/broken.go", "package queue\n\nfunc ( {\n"),
+        file("Job.php", "<?php\nclass Job { function Run() {} }\n"),
+        file("docs.md", "Call `Run`.\n\n```go\nimport \"example.com/app/queue\"\n\nqueue.Job{}.Run()\n```\n\n```php\nqueue.Job;\n```\n"),
+    ];
+    let parsed = graph::build(&files).unwrap().map(|t| {
+        t.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect::<Vec<Value>>()
+    });
+    check_rules(&parsed);
+    let job = "example.com/app/queue.Job";
+    let run = "example.com/app/queue.Job.Run";
+    for (from, kind, to) in [
+        ("queue/job.go", "contains", job),
+        ("queue/job.go", "imports", "io"),
+        (job, "includes", "io.Reader"),
+        (job, "names", run),
+        ("queue/run.go", "contains", run),
+        ("docs.md", "names", job),
+        ("docs.md", "may_name", run),
+        ("docs.md", "may_name", "Job::Run"),
+        ("docs.md", "may_name", "Job"),
+    ] {
+        assert!(has(&parsed[1], from, kind, to), "{from} {kind} {to}");
+    }
+    assert!(!has(&parsed[1], "docs.md", "may_name", job));
+    assert_eq!(parsed[2][0]["file"], "queue/broken.go");
+}

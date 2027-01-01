@@ -491,8 +491,8 @@ impl Writer {
                 }
             }
             "pre" if !empty => {
-                if php(&open.element) {
-                    self.page.code.push((Code::Php, at));
+                if let Some(code) = code(&open.element) {
+                    self.page.code.push((code, at));
                 }
             }
             "code" | "tt" => {
@@ -570,8 +570,8 @@ fn level_of(name: &str) -> bool {
     level(name).is_some()
 }
 
-/// True when a block of code is PHP, or does not name its language.
-fn php(block: &Element) -> bool {
+/// What a block of code is in, when Leopold reads the language.
+fn code(block: &Element) -> Option<Code> {
     let mut languages = block.values.iter().flat_map(|(key, value)| {
         let named = matches!(
             key.as_str(),
@@ -588,10 +588,7 @@ fn php(block: &Element) -> bool {
             }
         })
     });
-    languages.next().is_none_or(|first| {
-        let first = first.to_lowercase();
-        matches!(first.as_str(), "php" | "blade")
-    })
+    Code::of_label(&languages.next().unwrap_or_default().to_lowercase())
 }
 
 #[cfg(test)]
@@ -662,7 +659,7 @@ mod tests {
             [
                 (Code::Inline, "dispatch"),
                 (Code::Php, "x"),
-                (Code::Php, "z")
+                (Code::Any, "z")
             ]
         );
     }
