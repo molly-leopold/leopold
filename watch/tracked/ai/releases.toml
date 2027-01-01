@@ -1,0 +1,9 @@
+[[release]]
+version = "1.7.0"
+repo = "https://github.com/laravel/ai"
+commit = "d9cee421b1097cc35b9697da8b69aae822d46799"
+
+[[release]]
+version = "1.7.0"
+repo = "https://github.com/laravel/docs"
+commit = "4c2f4ae2ad759abdda436bfb0abaa62c6213c5e6"
