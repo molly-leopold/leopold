@@ -1,0 +1,9 @@
+[[release]]
+version = "5.52.0"
+repo = "https://github.com/laravel/horizon"
+commit = "8ea23ed9a48a0c08962314761dbd91cdd57fee7e"
+
+[[release]]
+version = "5.52.0"
+repo = "https://github.com/laravel/docs"
+commit = "623f59945b4db18566fcb6a10bdc1a7b17242daf"

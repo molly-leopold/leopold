@@ -1,0 +1,9 @@
+[[source]]
+repo = "https://github.com/laravel/horizon"
+path = ["src"]
+tag = "v{version}"
+
+[[source]]
+repo = "https://github.com/laravel/docs"
+path = "horizon.md"
+branch = "13.x"
