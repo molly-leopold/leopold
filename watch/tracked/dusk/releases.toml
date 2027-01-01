@@ -1,0 +1,9 @@
+[[release]]
+version = "8.9.0"
+repo = "https://github.com/laravel/dusk"
+commit = "e89ca010b2586d791d9a7141d9101a411deb3e33"
+
+[[release]]
+version = "8.9.0"
+repo = "https://github.com/laravel/docs"
+commit = "d1ae407565e22c3437f5b3104931da53ec808858"

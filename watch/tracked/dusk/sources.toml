@@ -1,0 +1,9 @@
+[[source]]
+repo = "https://github.com/laravel/dusk"
+path = ["src"]
+tag = "v{version}"
+
+[[source]]
+repo = "https://github.com/laravel/docs"
+path = "dusk.md"
+branch = "13.x"
