@@ -7,6 +7,7 @@
 
 mod go;
 mod javascript;
+mod python;
 mod rust;
 mod world;
 
@@ -27,10 +28,11 @@ pub enum Language {
     Rust,
     /// TypeScript too.
     JavaScript,
+    Python,
 }
 
 impl Language {
-    pub const ALL: [Self; 3] = [Self::Go, Self::Rust, Self::JavaScript];
+    pub const ALL: [Self; 4] = [Self::Go, Self::Rust, Self::JavaScript, Self::Python];
 
     /// The language of a file. Files that the tools of a language pass over have none.
     #[must_use]
@@ -39,6 +41,7 @@ impl Language {
         match end {
             "go" if go::is_read(path) => Some(Self::Go),
             "rs" => Some(Self::Rust),
+            "py" | "pyi" => Some(Self::Python),
             "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
                 javascript::is_own(path).then_some(Self::JavaScript)
             }
@@ -52,6 +55,7 @@ impl Language {
         match label.to_ascii_lowercase().as_str() {
             "go" | "golang" => Some(Self::Go),
             "rust" | "rs" => Some(Self::Rust),
+            "python" | "python3" | "py" | "py3" => Some(Self::Python),
             "javascript" | "js" | "jsx" | "mjs" | "cjs" | "typescript" | "ts" | "tsx" => {
                 Some(Self::JavaScript)
             }
@@ -62,7 +66,7 @@ impl Language {
     /// What stands between the parts of a name.
     fn joint(self) -> &'static str {
         match self {
-            Self::Go | Self::JavaScript => ".",
+            Self::Go | Self::JavaScript | Self::Python => ".",
             Self::Rust => "::",
         }
     }
@@ -126,6 +130,7 @@ impl Language {
             Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
             Self::Go => tree_sitter_go::LANGUAGE.into(),
             Self::Rust => tree_sitter_rust::LANGUAGE.into(),
+            Self::Python => tree_sitter_python::LANGUAGE.into(),
         }
     }
 
@@ -133,7 +138,7 @@ impl Language {
     fn always_qualifies(self) -> bool {
         match self {
             Self::Go => true,
-            Self::Rust | Self::JavaScript => false,
+            Self::Rust | Self::JavaScript | Self::Python => false,
         }
     }
 
@@ -143,6 +148,7 @@ impl Language {
             Self::Go => false,
             Self::Rust => matches!(name, "None" | "Some" | "Ok" | "Err"),
             Self::JavaScript => matches!(name, "default" | "constructor"),
+            Self::Python => python::is_special(name),
         }
     }
 
@@ -150,7 +156,7 @@ impl Language {
     fn has_file_modules(self) -> bool {
         match self {
             Self::Go => false,
-            Self::Rust | Self::JavaScript => true,
+            Self::Rust | Self::JavaScript | Self::Python => true,
         }
     }
 }
@@ -266,6 +272,7 @@ pub struct Layout {
     go: go::Modules,
     rust: rust::Crates,
     javascript: javascript::Packages,
+    python: python::Packages,
 }
 
 impl Layout {
@@ -274,9 +281,10 @@ impl Layout {
         let mut layout = Self::default();
         for (repo, path, bytes) in files {
             let name = path.rsplit('/').next().unwrap_or_default();
-            if Language::of_file(path) == Some(Language::JavaScript) {
-                layout.javascript.add_file(repo, path);
-                continue;
+            match Language::of_file(path) {
+                Some(Language::JavaScript) => layout.javascript.add_file(repo, path),
+                Some(Language::Python) => layout.python.add_file(repo, path),
+                _ => {}
             }
             let Ok(text) = std::str::from_utf8(bytes) else {
                 continue;
@@ -315,6 +323,7 @@ pub fn read(
         Language::Go => go::read(text, root, &layout.go, repo, path),
         Language::Rust => rust::read(text, root, &layout.rust, repo, path),
         Language::JavaScript => javascript::read(text, root, &layout.javascript, repo, path),
+        Language::Python => python::read(text, root, &layout.python, repo, path),
     };
     code.gaps = gaps(text, root);
     Ok(code)
@@ -323,6 +332,7 @@ pub fn read(
 fn parse(language: Language, path: &str, text: &str) -> Result<Tree, String> {
     let readable = match language {
         Language::Go => go::readable(text),
+        Language::Python => python::readable(text),
         _ => Cow::Borrowed(text),
     };
     let mut best: Option<(usize, Tree)> = None;
