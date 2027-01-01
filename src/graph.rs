@@ -10,6 +10,7 @@ use crate::epub::{self, Chapter, Places};
 use crate::markdown::{self, join, Code, Page};
 use crate::pdf::{self, Pdf};
 use crate::php::{self, Php};
+use crate::template::{self, Template, Templates};
 use crate::text::{self, At, Token};
 use crate::{archive, site, web};
 
@@ -115,6 +116,7 @@ enum Parsed {
     Php(Php),
     /// Code in another language.
     Code(code::Code),
+    Template(Template),
     Page(Page),
     /// One page of a PDF.
     Printed,
@@ -244,6 +246,8 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
             Parsed::Php(php::read(text)?)
         } else if let Some(language) = Language::of_file(&file.path) {
             Parsed::Code(code::read(language, &file.repo, &file.path, text, &layout)?)
+        } else if let Some(template) = template::read(&file.path, text) {
+            Parsed::Template(template)
         } else {
             Parsed::Plain
         };
@@ -297,6 +301,11 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
     }
     code_edges(&read, &world, &mut edges)?;
     manual_edges(&read, &mut edges)?;
+    let templates = Templates::new(
+        read.iter()
+            .map(|f| (f.items[0].id.as_str(), f.repo, f.path, f.text)),
+    );
+    template_edges(&read, &templates, &mut edges)?;
     page_edges(&read, &world, &mut edges)?;
     printed_edges(&read, &world, &mut edges)?;
     let [chunks, tokens] = passages(&read, &mut nodes, &mut edges)?;
@@ -627,6 +636,16 @@ fn place_items(read: &mut [Read]) -> World {
                     });
                 }
             }
+            Parsed::Template(template) => {
+                for (name, kind, at) in &template.items {
+                    file.items.push(Item {
+                        id: unique(format!("{}:{name}", file.items[0].id)),
+                        kind,
+                        at: *at,
+                        parent: Some(0),
+                    });
+                }
+            }
             Parsed::Code(_) | Parsed::Printed | Parsed::Plain => {}
         }
     }
@@ -749,6 +768,59 @@ fn code_edges(read: &[Read], world: &World, edges: &mut Rows) -> Result<(), Stri
                     at: Some(*at),
                 })?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Links each template to the templates it uses, and the pages to the templates in their code.
+fn template_edges(read: &[Read], templates: &Templates, edges: &mut Rows) -> Result<(), String> {
+    let index = Index::new(read);
+    for file in read {
+        let mut add = |kind, to: &str, at| {
+            edges.add(&Edge {
+                from: file.holder(at),
+                kind,
+                to,
+                at: file.place(at),
+            })
+        };
+        match &file.parsed {
+            Parsed::Template(template) => {
+                for (to, at) in &template.imports {
+                    add("imports", to, *at)?;
+                }
+                for link in &template.links {
+                    let class = link.class.as_deref().and_then(|c| index.find(c, None));
+                    let found: Vec<&str> = templates.find(link).collect();
+                    match (class, &found[..]) {
+                        (Some(one), _) | (None, &[one]) => add(link.kind, one, link.at)?,
+                        (None, []) => add(link.kind, &link.written, link.at)?,
+                        (None, several) => {
+                            for to in several {
+                                add("may_name", to, link.at)?;
+                            }
+                        }
+                    }
+                }
+            }
+            Parsed::Page(page) if !templates.is_empty() => {
+                for (code, at) in &page.code {
+                    if matches!(code, Code::In(_)) {
+                        continue;
+                    }
+                    for link in template::blade::read(&file.text[at[0]..at[1]]).links {
+                        let found: Vec<&str> = templates.find(&link).collect();
+                        // A name without a package is one of the reader's own application.
+                        let sure = found.len() == 1 && link.written.contains("::");
+                        for to in found {
+                            let kind = if sure { "names" } else { "may_name" };
+                            add(kind, to, link.at.map(|n| n + at[0]))?;
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
     Ok(())

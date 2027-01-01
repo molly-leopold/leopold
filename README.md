@@ -172,6 +172,16 @@ Leopold reads the code of these languages. Any other file is in the graph as pla
 
 To add a language, see the top of `src/code.rs`.
 
+Leopold also reads templates:
+
+| Templates | Files | What a template declares |
+| --- | --- | --- |
+| Blade | `.blade.php` | Its `@props`, and the places that `@yield` and `@stack` leave open |
+
+- A template is its file. What it declares is named after it, such as `views/button.blade.php:color`.
+- `extends` and `includes` links lead to the file of another template, also for a component such as `<x-filament::button>`. This needs the code that registers the templates, such as a service provider, so `path` must hold both.
+- When two files have the same name, such as the HTML and the text of a mail, each gets a `may_name` link.
+
 ## Start, publish and update a project by hand
 
 These commands work through [`gh`](https://cli.github.com), GitHub's command-line tool. Run `gh auth login` once.
