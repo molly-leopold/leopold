@@ -69,11 +69,14 @@ Leopold reads the code of these languages. Any other file is in the graph as pla
 | --- | --- | --- |
 | PHP | `.php` | `Illuminate\Queue\Worker::process` |
 | Go | `.go` | `net/http.Client.Do` |
+| Rust | `.rs` | `tokio::sync::Mutex::lock` |
 
-- For every language but PHP, `path` must be a folder that holds the file with the name of the package, such as `go.mod`. Use `path = "."` when in doubt. Without that file, a full name starts with the folder.
+- For every language but PHP, `path` must be a folder that holds the file with the name of the package, such as `go.mod` or `Cargo.toml`. Use `path = "."` when in doubt. Without that file, a full name starts with the folder.
 - A Go package is not an item, because it has many files. An `imports` link ends at its import path.
 - Go does not write down which interfaces a type has, so there are no `implements` links in Go.
 - Files that the `go` tool passes over, such as those in `testdata`, are plain text.
+- In Rust a field is `Job.name`, because a method may be `Job::name`. The name of a macro ends in `!`.
+- What a type does for a trait is an item, such as `<app::Job as std::fmt::Display>`, with an `implements` link to the trait and a `names` link to the type. `#[derive]` and code that a macro makes are left out.
 
 To add a language, see the top of `src/code.rs`.
 
@@ -207,7 +210,7 @@ Some rules are easy to miss:
 - A type, member or function starts at the `/** */` comment directly before it.
 - `imports` starts at the file, because that is where the code writes it.
 - A method that stands in another file than its type is contained by its own file. Its name says which type it belongs to.
-- In languages other than PHP, `may_name` is only for what code outside the package can use. A `names` link from code comes from its comment, such as `[Client.Do]` in Go.
+- In languages other than PHP, `may_name` is only for what code outside the package can use. A `names` link from code comes from its comment, such as `[Client.Do]` in Go or ``[`Mutex::lock`]`` in Rust.
 - In Go, a name in a block of code counts only with its package, such as `queue.Push`, because that is how Go writes it. It is `names` when the same block imports the package.
 - `names` means the text settles which item it is: it gives the full name, or the same block of code imports it. `may_name` is a short name, with one edge for each candidate.
 - A short name counts only inside code. A word alone in inline code, such as `dispatch`, may name every method or function called that.

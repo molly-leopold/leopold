@@ -6,7 +6,10 @@
 //! documentation uses.
 
 mod go;
+mod rust;
 mod world;
+
+use std::borrow::Cow;
 
 use tree_sitter::{Node, Parser, Tree};
 
@@ -20,10 +23,11 @@ pub type Path = Vec<String>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Language {
     Go,
+    Rust,
 }
 
 impl Language {
-    pub const ALL: [Self; 1] = [Self::Go];
+    pub const ALL: [Self; 2] = [Self::Go, Self::Rust];
 
     /// The language of a file. Files that the tools of a language pass over have none.
     #[must_use]
@@ -31,6 +35,7 @@ impl Language {
         let (_, end) = path.rsplit_once('.')?;
         match end {
             "go" if go::is_read(path) => Some(Self::Go),
+            "rs" => Some(Self::Rust),
             _ => None,
         }
     }
@@ -40,6 +45,7 @@ impl Language {
     pub fn of_label(label: &str) -> Option<Self> {
         match label.to_ascii_lowercase().as_str() {
             "go" | "golang" => Some(Self::Go),
+            "rust" | "rs" => Some(Self::Rust),
             _ => None,
         }
     }
@@ -48,6 +54,17 @@ impl Language {
     fn joint(self) -> &'static str {
         match self {
             Self::Go => ".",
+            Self::Rust => "::",
+        }
+    }
+
+    /// What a name is written as in a full name. In Rust a field and a method may share their name, and
+    /// so may a macro and a function.
+    fn key(self, name: &str, kind: &str) -> String {
+        match (self, kind) {
+            (Self::Rust, "property") => format!(".{name}"),
+            (Self::Rust, "macro") => format!("{name}!"),
+            _ => name.to_owned(),
         }
     }
 
@@ -58,6 +75,7 @@ impl Language {
     fn grammar(self) -> tree_sitter::Language {
         match self {
             Self::Go => tree_sitter_go::LANGUAGE.into(),
+            Self::Rust => tree_sitter_rust::LANGUAGE.into(),
         }
     }
 
@@ -65,6 +83,15 @@ impl Language {
     fn always_qualifies(self) -> bool {
         match self {
             Self::Go => true,
+            Self::Rust => false,
+        }
+    }
+
+    /// True for a name that every file has, so that the word alone says nothing.
+    fn always_knows(self, name: &str) -> bool {
+        match self {
+            Self::Go => false,
+            Self::Rust => matches!(name, "None" | "Some" | "Ok" | "Err"),
         }
     }
 
@@ -72,6 +99,7 @@ impl Language {
     fn shares_imports(self) -> bool {
         match self {
             Self::Go => false,
+            Self::Rust => true,
         }
     }
 }
@@ -118,6 +146,15 @@ pub enum Owner {
     Item(usize),
     /// A type that may stand in another file.
     Type(Target),
+    /// What a type does for a trait. Its name comes from both.
+    Implementation(Box<Implementation>),
+}
+
+/// A type and a trait, each with its name, the text that stands for it and its type arguments.
+#[derive(Debug)]
+pub struct Implementation {
+    pub of: (Target, String, String),
+    pub of_trait: (Target, String, String),
 }
 
 #[derive(Debug)]
@@ -156,10 +193,25 @@ pub struct Code {
     pub gaps: Vec<At>,
 }
 
+impl Code {
+    fn new(language: Language, module: Path) -> Self {
+        Self {
+            language,
+            short: module.last().cloned().unwrap_or_default(),
+            module,
+            items: Vec::new(),
+            links: Vec::new(),
+            uses: Vec::new(),
+            gaps: Vec::new(),
+        }
+    }
+}
+
 /// The files that say what a package is called, such as `go.mod`.
 #[derive(Debug, Default)]
 pub struct Layout {
     go: go::Modules,
+    rust: rust::Crates,
 }
 
 impl Layout {
@@ -171,8 +223,10 @@ impl Layout {
             let Ok(text) = std::str::from_utf8(bytes) else {
                 continue;
             };
-            if name == "go.mod" {
-                layout.go.add(repo, folder(path), text);
+            match name {
+                "go.mod" => layout.go.add(repo, folder(path), text),
+                "Cargo.toml" => layout.rust.add(repo, folder(path), text),
+                _ => {}
             }
         }
         layout
@@ -194,6 +248,7 @@ pub fn read(
     let root = tree.root_node();
     let mut code = match language {
         Language::Go => go::read(text, root, &layout.go, repo, path),
+        Language::Rust => rust::read(text, root, &layout.rust, repo, path),
     };
     code.gaps = gaps(text, root);
     Ok(code)
@@ -206,6 +261,7 @@ fn parse(language: Language, text: &str) -> Result<Tree, String> {
         .map_err(|e| format!("The {language:?} parser cannot start: {e}"))?;
     let text = match language {
         Language::Go => go::readable(text),
+        Language::Rust => Cow::Borrowed(text),
     };
     parser
         .parse(text.as_ref(), None)
@@ -229,13 +285,17 @@ fn gaps(text: &str, root: Node) -> Vec<At> {
     gaps
 }
 
-/// The comments and strings of a text, where a word is rarely a name.
+/// The comments, strings and imports of a text, where a word is not the use of a name.
 fn quiet(language: Language, text: &str) -> Result<Vec<At>, String> {
     let tree = parse(language, text)?;
     let mut found = Vec::new();
     let mut waiting = vec![tree.root_node()];
     while let Some(node) = waiting.pop() {
-        if node.kind().contains("comment") || node.kind().contains("string") {
+        let kind = node.kind();
+        let quiet = ["comment", "string", "import"]
+            .iter()
+            .any(|k| kind.contains(k));
+        if quiet || kind == "use_declaration" {
             found.push(place(node));
         } else {
             waiting.extend(node.children(&mut node.walk()));
@@ -277,6 +337,11 @@ fn field<'t>(node: Node<'t>, name: &str) -> Option<Node<'t>> {
 
 fn place(node: Node) -> At {
     [node.start_byte(), node.end_byte()]
+}
+
+/// Text with every run of spaces and line ends as one space.
+fn tidy(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn owned(parts: &[&str]) -> Path {
