@@ -197,6 +197,8 @@ fn only_the_documentation_on_a_page_counts() {
         text("<p>a<script>if (a<b) '</p>'</script>b<!-- c --><button>Copy</button>"),
         "ab"
     );
+    let manual = "<div>Menu</div><div id=\"layout-content\">In</div><div>Search</div>";
+    assert_eq!(text(manual), "In");
     let page = web::page(
         "<main id=main><h1>Top</h1><h2><a id=old></a>Two <a href=#two>#</a></h2>\
          <section id=three><h2>Three<a class=headerlink href=#three>¶</a></h2></section></main>",

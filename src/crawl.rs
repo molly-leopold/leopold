@@ -157,10 +157,7 @@ fn answer(page: &str, reply: Reply) -> Result<Answer, String> {
     Ok(match reply.status {
         200..=299 => {
             let written = reply.kind.starts_with("text/markdown")
-                || (reply.kind.starts_with("text/plain")
-                    && [".md", ".markdown", "llms.txt"]
-                        .iter()
-                        .any(|end| page.ends_with(end)));
+                || (reply.kind.starts_with("text/plain") && site::is_written(page));
             let html =
                 reply.kind.starts_with("text/html") || reply.kind.starts_with("application/xhtml");
             if !written && !html {

@@ -49,8 +49,11 @@ impl Rules {
     }
 }
 
+/// The PHP manual has a name of its own for it.
 fn is_main(element: &Element) -> bool {
-    element.name == "main" || element.value("role") == Some("main")
+    element.name == "main"
+        || element.value("role") == Some("main")
+        || element.value("id") == Some("layout-content")
 }
 
 /// Elements that never hold anything.

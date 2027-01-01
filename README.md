@@ -77,6 +77,7 @@ Otherwise, give the address of the site. It may hold `{version}` and `{major}`:
 site = "https://nodejs.org/api/"
 ```
 
+- Some sites list their pages in Markdown, at an address that ends in `llms.txt`. Give that address, and Leopold reads only those pages, which are cleaner.
 - Leopold reads every page it can reach by links under that address, and nothing outside it. It follows `robots.txt`, reads one page at a time and waits at least half a second between two. A page that `robots.txt` or the site keeps closed is in `gaps.jsonl`.
 - A site is read as it is now, also for an old version, because a site does not keep its past. Use an address that holds the version when the site has one.
 - A website has no commits. Leopold saves a copy of the pages in `.git/leopold/books/`, and `releases.toml` holds the SHA-256 of that copy. The copy is never committed or published. Later builds of the version use it, so they give the same graph when the site has changed.
@@ -91,7 +92,7 @@ site = "https://nodejs.org/api/"
 - A site that writes its pages in the browser has no text to read, and is refused. Links with a `?` are not followed.
 - Check that the terms of a site allow this before you add it.
 
-The PHP manual is large: about 80 MB of graph for each version. Make it a project of its own, and the names still match, because `Exception` has the same name in the graph of Laravel and in that of PHP.
+The PHP manual is large: about 60 MB of graph for each version. It leaves out extensions that do not come with PHP, such as Redis and Imagick. Make it a project of its own, and the names still match, because `Exception` has the same name in the graph of Laravel and in that of PHP.
 
 ## Start, publish and update a project
 

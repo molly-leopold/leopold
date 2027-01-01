@@ -196,12 +196,20 @@ fn fits(rule: &str, path: &str) -> bool {
     !whole || star || rest.is_empty()
 }
 
+/// True for the address of a page in Markdown, or of a list of them.
+#[must_use]
+pub fn is_written(address: &str) -> bool {
+    [".md", ".markdown", "llms.txt"]
+        .iter()
+        .any(|end| address.ends_with(end))
+}
+
 /// True for the address of something that is surely no page, so that it is not asked for.
 fn is_other(address: &str) -> bool {
-    const ENDS: [&str; 30] = [
+    const ENDS: [&str; 31] = [
         "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "ico", "css", "js", "mjs", "json",
         "xml", "pdf", "epub", "zip", "gz", "tgz", "bz2", "xz", "tar", "woff", "woff2", "ttf",
-        "mp4", "webm", "mp3", "exe", "dmg", "whl",
+        "mp4", "webm", "mp3", "exe", "dmg", "whl", "txt",
     ];
     let last = address.rsplit('/').next().unwrap_or_default();
     last.rsplit_once('.')
@@ -219,6 +227,8 @@ pub fn copy(
     mut ask: impl FnMut(&str) -> Result<Answer, String>,
 ) -> Result<Vec<u8>, String> {
     let scope = scope(address);
+    // A site that lists its Markdown pages, as in `llms.txt`, has each page a second time as HTML.
+    let markdown = is_written(address);
     let mut pages: BTreeMap<String, Found> = BTreeMap::new();
     let mut seen: HashSet<String> = HashSet::from([address.to_owned()]);
     let mut next = VecDeque::from([address.to_owned()]);
@@ -257,7 +267,8 @@ pub fn copy(
             .and_then(|b| resolve(&page, &b))
             .unwrap_or_else(|| page.clone());
         for link in links.iter().filter_map(|link| resolve(&base, link)) {
-            if inside(&scope, &link) && !is_other(&link) && seen.insert(link.clone()) {
+            let wanted = is_written(&link) || (!markdown && !is_other(&link));
+            if inside(&scope, &link) && wanted && seen.insert(link.clone()) {
                 next.push_back(link);
             }
         }
@@ -479,6 +490,23 @@ mod tests {
         );
         assert_eq!(pages[0].page.links[0].0, "https://a.com/docs/b#x");
         assert_eq!(pages[2].gaps, [(None, ROBOTS)]);
+    }
+
+    #[test]
+    fn a_list_of_markdown_pages_leads_only_to_those() {
+        let site = |address: &str| {
+            Ok(match address {
+                "https://a.com/llms.txt" => {
+                    Answer::Found(Found::Markdown("# A\n[b](/b.md) [c](/c)".into()))
+                }
+                "https://a.com/b.md" => {
+                    Answer::Found(Found::Markdown("# B\n[d](notes.txt)".into()))
+                }
+                other => panic!("{other} was asked for"),
+            })
+        };
+        let copy = copy("https://a.com/llms.txt", &Robots::default(), site).unwrap();
+        assert_eq!(read(&copy).unwrap().len(), 2);
     }
 
     #[test]
