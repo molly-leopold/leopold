@@ -1,0 +1,9 @@
+[[source]]
+repo = "https://github.com/laravel/fortify"
+path = ["src"]
+tag = "v{version}"
+
+[[source]]
+repo = "https://github.com/laravel/docs"
+path = "fortify.md"
+branch = "13.x"

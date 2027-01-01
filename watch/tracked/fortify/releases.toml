@@ -1,0 +1,9 @@
+[[release]]
+version = "1.45.0"
+repo = "https://github.com/laravel/fortify"
+commit = "d798e92bf0ff36e230e2d4c522517d8794678bd7"
+
+[[release]]
+version = "1.45.0"
+repo = "https://github.com/laravel/docs"
+commit = "3106604fb4a4a4c3c55dd6ffa63c47ea29f5ac14"
