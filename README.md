@@ -90,9 +90,12 @@ Leopold also reads templates:
 | Templates | Files | What a template declares |
 | --- | --- | --- |
 | Blade | `.blade.php` | Its `@props`, and the places that `@yield` and `@stack` leave open |
+| Jinja | `.j2`, `.jinja`, `.jinja2`, and `.html`, `.xml` or `.txt` in a folder called `templates` or `views` | Its blocks and macros |
 
 - A template is its file. What it declares is named after it, such as `views/button.blade.php:color`.
 - `extends` and `includes` links lead to the file of another template, also for a component such as `<x-filament::button>`. This needs the code that registers the templates, such as a service provider, so `path` must hold both.
+- Jinja covers the tools that write the same tags, such as Django and MiniJinja. The name of a template is its path in `templates` or `views`, and the templates next to it come first. A file there without tags such as `{% block %}` or `{% include %}` is plain text, but other templates can still lead to it.
+- A name that is only known when the page is made, such as `{% include name %}`, gives no link.
 - When two files have the same name, such as the HTML and the text of a mail, each gets a `may_name` link.
 
 ## Start, publish and update a project

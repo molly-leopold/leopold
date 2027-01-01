@@ -707,7 +707,9 @@ fn template_edges(read: &[Read], templates: &Templates, edges: &mut Rows) -> Res
                 }
                 for link in &template.links {
                     let class = link.class.as_deref().and_then(|c| index.find(c, None));
-                    let found: Vec<&str> = templates.find(link).collect();
+                    // A template that extends its own name means another one.
+                    let other = |id: &&str| *id != file.items[0].id;
+                    let found: Vec<&str> = templates.find(link).filter(other).collect();
                     match (class, &found[..]) {
                         (Some(one), _) | (None, &[one]) => add(link.kind, one, link.at)?,
                         (None, []) => add(link.kind, &link.written, link.at)?,

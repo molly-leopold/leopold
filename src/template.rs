@@ -1,9 +1,11 @@
 //! Reads the templates of web pages, and finds the template that a name leads to.
 //!
-//! [`blade`] reads the templates of Laravel. A template is its file, so only what it declares, such as
+//! [`blade`] reads the templates of Laravel, and [`jinja`] those of Python and some other languages. A
+//! template is its file, so only what it declares, such as
 //! `@props`, is an item of its own.
 
 pub mod blade;
+pub mod jinja;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +36,10 @@ pub struct Template {
 /// Reads a file when it is a template.
 #[must_use]
 pub fn read(path: &str, text: &str) -> Option<Template> {
-    path.ends_with(".blade.php").then(|| blade::read(text))
+    if path.ends_with(".blade.php") {
+        return Some(blade::read(text));
+    }
+    jinja::is_template(path, text).then(|| jinja::read(path, text))
 }
 
 /// Every template of a graph, by the names that other templates use for it.
@@ -52,7 +57,11 @@ impl Templates {
         }
         let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (id, repo, path, _) in files {
-            for name in spaces.names(repo, path) {
+            for name in spaces
+                .names(repo, path)
+                .into_iter()
+                .chain(jinja::names(path))
+            {
                 names.entry(name).or_default().insert(id.to_owned());
             }
         }
