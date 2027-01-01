@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use std::fs;
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -174,3 +175,52 @@ pub fn pdf(pages: &[&str], outline: &[(usize, &str, usize)]) -> Vec<u8> {
 
 /// A page that is only a picture.
 pub const PICTURE: &str = "picture";
+
+/// A small EPUB. Each chapter has a path in the folder `text` and what its body holds.
+pub fn epub(chapters: &[(&str, &str)]) -> Vec<u8> {
+    let items: String = chapters
+        .iter()
+        .enumerate()
+        .map(|(i, (path, _))| {
+            let href = path.replace(' ', "%20");
+            format!("<item id=\"c{i}\" href=\"text/{href}\" media-type=\"application/xhtml+xml\"/>")
+        })
+        .collect();
+    let order: String = (0..chapters.len())
+        .map(|i| format!("<itemref idref=\"c{i}\"/>"))
+        .collect();
+    let mut files = vec![
+        ("mimetype".to_owned(), "application/epub+zip".to_owned()),
+        (
+            "META-INF/container.xml".to_owned(),
+            "<container><rootfiles><rootfile full-path=\"OEBPS/book.opf\"/></rootfiles></container>".to_owned(),
+        ),
+        (
+            "OEBPS/book.opf".to_owned(),
+            format!("<opf:package xmlns:opf=\"x\"><manifest>{items}</manifest><spine>{order}</spine></opf:package>"),
+        ),
+    ];
+    files.extend(chapters.iter().map(|(path, body)| {
+        (
+            format!("OEBPS/text/{path}"),
+            format!("<?xml version=\"1.0\"?>\n<html><head><title>Hidden</title></head><body>{body}</body></html>"),
+        )
+    }));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    archive(&files)
+}
+
+/// An archive that holds these files.
+pub fn archive(files: &[(&str, &str)]) -> Vec<u8> {
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (path, text) in files {
+        archive
+            .start_file(*path, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(text.as_bytes()).unwrap();
+    }
+    archive.finish().unwrap().into_inner()
+}

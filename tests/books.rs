@@ -1,4 +1,4 @@
-//! Builds graphs from PDF books made here, with no network.
+//! Builds graphs from PDF and EPUB books made here, with no network.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 mod lab;
 
-use lab::{git, pdf, Lab, PICTURE};
+use lab::{archive, epub, git, pdf, Lab, PICTURE};
 
 const ISBN: &str = "isbn:9781484200773";
 /// A PDF that opens without a password and does not allow copying.
@@ -193,7 +193,14 @@ fn a_book_that_cannot_be_used_is_refused_and_not_recorded() {
     for (name, bytes, why) in [
         ("copy", NO_COPY, "locked against copying"),
         ("password", PASSWORD, "locked with a password"),
-        ("epub", b"PK\x03\x04", "not a PDF"),
+        ("other", b"BOOKMOBI", "not a PDF or an EPUB"),
+        ("damaged", b"PK\x03\x04", "damaged EPUB"),
+        ("archive", &archive(&[("a.txt", "a")]), "not an EPUB"),
+        (
+            "locked",
+            &locked("http://www.w3.org/2001/04/xmlenc#aes128-cbc"),
+            "locked against copying",
+        ),
     ] {
         let (_lab, project, _) = shelf(name, bytes);
         let error = project::record(&project, "1.0").unwrap_err();
@@ -213,6 +220,158 @@ fn an_isbn_without_a_private_copy_says_how_to_set_one() {
     git(&project, 0, &["config", "--local", "--unset", &key]);
     let error = project::record(&project, "1.0").unwrap_err();
     assert!(error.contains("insteadOf"), "{error}");
+}
+
+/// A book whose container says that parts of it are locked in this way.
+fn locked(how: &str) -> Vec<u8> {
+    let lock = format!(
+        "<encryption><enc:EncryptedData xmlns:enc=\"x\"><enc:EncryptionMethod Algorithm=\"{how}\"/></enc:EncryptedData></encryption>"
+    );
+    archive(&[
+        ("META-INF/encryption.xml", &lock),
+        (
+            "META-INF/container.xml",
+            "<container><rootfile full-path=\"a.opf\"/></container>",
+        ),
+        (
+            "a.opf",
+            "<package><item id=\"a\" href=\"a.xhtml\"/><itemref idref=\"a\"/></package>",
+        ),
+        ("a.xhtml", "<p>Words</p>"),
+    ])
+}
+
+const LONG: &str = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen";
+
+#[test]
+fn an_epub_becomes_chapters_sections_links_and_names() {
+    let code =
+        "<?php\nnamespace App\\Queue;\nclass Worker { function process() {} }\nclass Queue {}\n";
+    let first = format!(
+        "<h1 id=\"a\">1. Queues</h1><p>The Queue is App\\Queue\\<b>Worker</b>. See <a href=\"b%20c.xhtml#late\">later</a>, \
+         <a href=\"b%20c.xhtml\">all</a>, <a href=\"#a\">above</a> and <a href=\"https://example.com\">this</a>.</p>\
+         <h2>Retry &amp; wait</h2><pre>use App\\Queue\\Worker;\nWorker::process();</pre><p>{LONG}</p>"
+    );
+    let second = format!(
+        "<p>{}</p><h2 id=\"late\">Late</h2><p>Use <code>Queue</code>.</p>",
+        LONG.replace(' ', "\n  ")
+    );
+    let bytes = epub(&[
+        ("a.xhtml", &first),
+        ("b c.xhtml", &second),
+        ("cover.xhtml", "<img src=\"cover.png\" alt=\"Cover\"/>"),
+    ]);
+    let files = [
+        file(
+            "code",
+            "Queue.php",
+            Content::Bytes(code.as_bytes().to_vec()),
+        ),
+        file("code", "docs/manual.epub", Content::Bytes(bytes)),
+    ];
+    let rows = graph::build(&files).unwrap();
+    assert!(!rows.iter().any(|t| t.contains("Hidden")
+        || t.contains("nine") && !t.contains("\"token\":\"nine\",\"count\":1}")));
+    let [nodes, edges, gaps, chunks, _] = rows.map(|t| parse(&t));
+    let [a, b, cover] =
+        ["a.xhtml", "b c.xhtml", "cover.xhtml"].map(|n| format!("docs/manual.epub/OEBPS/text/{n}"));
+    let body = "<?xml version=\"1.0\"?>\n<html><head><title>Hidden</title></head><body>";
+    let whole = format!("{body}{first}</body></html>");
+    let words = |at: &Value| {
+        let at = [0, 1].map(|i| usize::try_from(at[i].as_u64().unwrap()).unwrap());
+        &whole[at[0]..at[1]]
+    };
+    let node = |id: &str| nodes.iter().find(|n| n["id"] == id).expect(id);
+    assert_eq!(node("docs/manual.epub")["kind"], "file");
+    assert_eq!(node(&a)["kind"], "page");
+    assert_eq!(node(&a)["at"], json!([0, whole.len()]));
+    let retry = format!("{a}#retry--wait");
+    assert!(words(&node(&retry)["at"]).starts_with("Retry &amp; wait</h2>"));
+    let edge = |from: &str, kind: &str, to: &str| {
+        edges
+            .iter()
+            .find(|e| e["from"] == from && e["kind"] == kind && e["to"] == to)
+    };
+    let queues = format!("{a}#1-queues");
+    let late = format!("{b}#late");
+    for (from, kind, to, text) in [
+        (&a, "contains", &queues, None),
+        (&queues, "contains", &retry, None),
+        (&queues, "links_to", &late, Some("later")),
+        (&queues, "links_to", &b, Some("all")),
+        (&queues, "links_to", &queues, Some("above")),
+        (
+            &queues,
+            "names",
+            &"App\\Queue\\Worker".to_owned(),
+            Some("App\\Queue\\<b>Worker"),
+        ),
+        (
+            &retry,
+            "names",
+            &"App\\Queue\\Worker::process".to_owned(),
+            Some("Worker::process"),
+        ),
+    ] {
+        let found = edge(from, kind, to).unwrap_or_else(|| panic!("{from} {kind} {to}"));
+        if let Some(text) = text {
+            assert_eq!(words(&found["at"]), text);
+        }
+    }
+    assert!(edge(&late, "may_name", "App\\Queue\\Queue").is_some());
+    assert!(edge(&queues, "may_name", "App\\Queue\\Queue").is_none());
+    assert_eq!(edges.iter().filter(|e| e["kind"] == "links_to").count(), 3);
+    assert_eq!(edges.iter().filter(|e| e["kind"] == "repeats").count(), 2);
+    assert!(chunks.iter().any(|c| c["of"] == *retry));
+    assert_eq!(gaps, [json!({"file": cover, "reason": "no readable text"})]);
+}
+
+#[test]
+fn a_private_epub_is_recorded_and_built() {
+    let (_lab, project, _) = shelf(
+        "epub",
+        &epub(&[("a.xhtml", "<h1>One</h1><p>The queue is slow.</p>")]),
+    );
+    project::record(&project, "1.0").unwrap();
+    assert!(project::build(&project, "1.0").unwrap());
+    assert!(read(&project, "nodes.jsonl").contains(&format!("{ISBN}/OEBPS/text/a.xhtml#one")));
+    for name in FILES {
+        assert!(
+            !read(&project, name).contains("queue is slow"),
+            "{name} holds a passage"
+        );
+    }
+    assert!(!project::build(&project, "1.0").unwrap(), "nothing changed");
+}
+
+#[test]
+fn an_epub_of_pictures_has_one_gap_and_scrambled_fonts_do_not_lock_it() {
+    let picture = "<svg><image href=\"1.png\"/></svg>";
+    let files = [file(
+        "code",
+        "a.epub",
+        Content::Book(epub(&[("1.xhtml", picture), ("2.xhtml", picture)])),
+    )];
+    let gaps = parse(&graph::build(&files).unwrap()[2]);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(gaps[0]["reason"], "no readable text");
+    assert!(graph::check_book(&locked("http://www.idpf.org/2008/embedding")).is_ok());
+}
+
+#[test]
+#[ignore = "uses the network"]
+fn pro_git_is_read_as_an_epub_too() {
+    let (_lab, project, _) = shelf("progit-epub", b"");
+    fs::write(
+        project.join("sources.toml"),
+        "[[source]]\nfile = \"https://github.com/progit/progit2/releases/download/{version}/progit.epub\"\n",
+    )
+    .unwrap();
+    project::record(&project, "2.1.450").unwrap();
+    project::build(&project, "2.1.450").unwrap();
+    let nodes = parse(&fs::read_to_string(project.join("2.1.450/nodes.jsonl")).unwrap());
+    let count = |kind: &str| nodes.iter().filter(|n| n["kind"] == kind).count();
+    assert_eq!((count("page"), count("section")), (21, 566));
 }
 
 #[test]

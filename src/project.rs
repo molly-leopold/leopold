@@ -7,7 +7,6 @@ use crate::book;
 use crate::git;
 use crate::graph::{self, Content, File};
 use crate::model::{self, Change, Release, Rule, Source};
-use crate::pdf;
 
 /// Opens a project by path, or copies it first when it is a web address.
 ///
@@ -202,9 +201,7 @@ fn find(
         let address = model::expand(&source.repo, version);
         let bytes = book::read(project, store, &address, false)?;
         // Nothing that cannot be built later is recorded.
-        pdf::check(&bytes).map_err(|why| {
-            format!("{address} cannot be used: {why}. Leopold reads books only as PDF for now.")
-        })?;
+        graph::check_book(&bytes).map_err(|why| format!("{address} cannot be used: {why}."))?;
         found.push(release(source, book::sha256(&bytes)));
     }
     Ok(found)

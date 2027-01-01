@@ -2,7 +2,7 @@
 
 Versioned, deterministic source and documentation graphs for citing every call in generated code.
 
-**Status:** Leopold finds the exact commits for a release, records them and builds the graph of the code, the documentation and PDF books. It does not search or read EPUB books yet.
+**Status:** Leopold finds the exact commits for a release, records them and builds the graph of the code, the documentation and books in PDF or EPUB. It does not search yet.
 
 ## Use it
 
@@ -34,11 +34,14 @@ If a recorded commit no longer matches, Leopold prints both and keeps the record
 
 ## Add a book
 
-A PDF is a source with one field. It is a web address, which may hold `{version}`, or an ISBN:
+A book in PDF or EPUB is a source with one field. It is a web address, which may hold `{version}`, or an ISBN:
 
 ```toml
 [[source]]
 file = "https://github.com/progit/progit2/releases/download/{version}/progit.pdf"
+
+[[source]]
+file = "https://www.gutenberg.org/cache/epub/37134/pg37134-images-3.epub"
 
 [[source]]
 file = "isbn:9781484200773"
@@ -47,13 +50,15 @@ file = "isbn:9781484200773"
 An ISBN has no address, so tell git where your copy is. Leopold reads it there and never saves the path:
 
 ```
-git config --local url."/path/to/book.pdf".insteadOf "isbn:9781484200773"
+git config --local url."/path/to/book.epub".insteadOf "isbn:9781484200773"
 ```
 
 - `releases.toml` holds the SHA-256 of the book. When the file is another one later, Leopold says so and builds nothing.
 - A project can list only books. The version is then any number you choose, such as `1.0`.
-- A book that needs a password or does not allow copying is refused.
-- A PDF inside a repository needs no source. It is read with the rest.
+- A book that needs a password or does not allow copying is refused. So is an EPUB with copy protection.
+- Some sites make their EPUB files again from time to time, such as Project Gutenberg. Keep the file you built from, because a new one has another SHA-256.
+- For a Kindle book, convert it to EPUB first.
+- A PDF or EPUB inside a repository needs no source. It is read with the rest.
 - Downloads need the `curl` program.
 
 ## Start, publish and update a project
@@ -194,6 +199,9 @@ Some rules are easy to miss:
 - Each page of a PDF is an item, such as `progit.pdf#page=46`, and its number counts from the first page of the file. `at` counts in the text of that page, not in the file.
 - A section of a PDF comes from its outline and is named with the headings above it, such as `progit.pdf#git-basics/tagging`. The page it starts on contains it, and `at` is the place of its heading, or the whole page when the heading is not there.
 - A PDF does not say what is code. A short name on its pages is always `may_name`, and a type counts only when it cannot be plain English, such as `Queue::push` or `ServiceProvider`.
+- Each chapter of an EPUB is a page, named by its file in the book, such as `progit.epub/EPUB/ch02-git-basics-chapter.xhtml`. Every heading in it is a section, such as `progit.epub/EPUB/ch02-git-basics-chapter.xhtml#tagging`, and links start at the section, as in Markdown.
+- `at` in an EPUB counts in the file of the chapter, markup included. It starts and ends at words, so a section starts at the words of its heading. A link or section that is only a picture has no `at`.
+- An EPUB says what is code, so names in it follow the rules for Markdown. A block that names another language than PHP is passed over.
 - The graph holds no text of a book except headings, single words, and the first 8 tokens of a repeated passage.
 
 ## Keep paths private
@@ -213,6 +221,6 @@ cargo test
 cargo test -- --ignored
 ```
 
-The second command uses the network to check six Laravel releases and the book Pro Git.
+The second command uses the network to check six Laravel releases and the book Pro Git in both formats.
 
 `python watch/test_watch.py` tests the check and the API.

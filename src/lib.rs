@@ -2,13 +2,14 @@
 //! generated code.
 //!
 //! [`model`] decides what to record. [`graph`] turns the files of a release into its graph, with
-//! [`php`], [`markdown`], [`pdf`] and [`text`]. None of them does input or output. [`git`], [`book`]
-//! and [`project`] do the input and output and decide nothing. [`commands`] is what the program runs.
+//! [`php`], [`markdown`], [`pdf`], [`epub`] and [`text`]. None of them does input or output. [`git`],
+//! [`book`] and [`project`] do the input and output and decide nothing. [`commands`] is what the program runs.
 //! It reaches GitHub through [`github`], and [`issue`] reads the issues found there. [`tracker`] keeps
 //! track of what was imported, and [`ui`] shows it.
 
 pub mod book;
 pub mod commands;
+pub mod epub;
 pub mod git;
 pub mod github;
 pub mod graph;
