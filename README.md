@@ -46,6 +46,31 @@ A web address works too. Leopold first copies that project into a new folder in 
 
 If a recorded commit no longer matches, Leopold prints both and keeps the recorded one.
 
+## Choose what to read
+
+`path` is a folder or a file, or a list of them. In a list, `*` stands for any one folder or file name:
+
+```toml
+[[source]]
+repo = "https://github.com/filamentphp/filament"
+path = ["packages/*/src", "packages/*/docs", "docs"]
+tag = "v{version}"
+```
+
+A package of Laravel has its documentation on one page of `laravel/docs`. That repository's branches follow the version of Laravel, not of the package, so name the branch in full:
+
+```toml
+[[source]]
+repo = "https://github.com/laravel/horizon"
+path = ["src"]
+tag = "v{version}"
+
+[[source]]
+repo = "https://github.com/laravel/docs"
+path = "horizon.md"
+branch = "13.x"
+```
+
 ## Add a book
 
 A book in PDF or EPUB is a source with one field. It is a web address, which may hold `{version}`, or an ISBN:
@@ -206,6 +231,8 @@ Some rules are easy to miss:
 - `imports` starts at the file, because that is where PHP writes `use`.
 - `names` means the text settles which item it is: it gives the full name, or the same block of code imports it. `may_name` is a short name, with one edge for each candidate.
 - A short name counts only inside code. A word alone in inline code, such as `dispatch`, may name every method or function called that.
+- Files are named from the folder that `path` gives. When `path` is a list, they are named from the top of the repository.
+- A link that matches no file is followed as on a website: `styling/icons` finds `docs/08-styling/04-icons.md`, `forms/select` finds `packages/forms/docs/03-select.md`, and a folder finds its overview.
 - When two sources have a file with the same path, its name starts with the address of its source.
 - When a name is declared more than once, the later ones end in `~2`, `~3` and so on.
 - A part with no words, such as a closing bracket, has no chunk.

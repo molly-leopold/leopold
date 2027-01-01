@@ -125,13 +125,13 @@ pub fn build(project: &Path, version: &str) -> Result<bool, String> {
             continue;
         }
         let location = git::location(project, &source.repo)?;
-        let folder = model::folder(&source.path)?;
-        let found = git::files(&contents, &location, &release.commit, &folder).map_err(|why| {
-            format!(
-                "Commit {} of {} cannot be obtained, so {version} is unchanged.\n{why}",
-                release.commit, source.repo
-            )
-        })?;
+        let found =
+            git::files(&contents, &location, &release.commit, &source.path).map_err(|why| {
+                format!(
+                    "Commit {} of {} cannot be obtained, so {version} is unchanged.\n{why}",
+                    release.commit, source.repo
+                )
+            })?;
         files.extend(found.into_iter().map(|(path, content)| File {
             repo: source.repo.clone(),
             path,

@@ -211,6 +211,11 @@ class Admin(unittest.TestCase):
         self.assertEqual(answer.status_code, 200)
         self.assertEqual(self.ask("GET", "/projects/code").json["sources"][1], docs)
 
+        several = {**code, "path": ["src", "packages/*/src", "README.md"]}
+        answer = self.ask("PUT", "/projects/code", {"sources": [several]})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(self.ask("GET", "/projects/code").json["sources"], [several])
+
         book = {"file": "isbn:9781484200773"}
         self.github.files["watch/tracked/code/sources.toml"] += f'\n[[source]]\nfile = "{book["file"]}"\n'
         answer = self.ask("PUT", "/projects/code", {"sources": [code]})
@@ -221,7 +226,7 @@ class Admin(unittest.TestCase):
         self.assertEqual(self.ask("DELETE", "/projects/code").status_code, 204)
         self.assertEqual(self.github.files, {"README.md": "x"})
         self.assertEqual(self.ask("GET", "/projects/code").status_code, 404)
-        self.assertEqual(len(self.github.messages), 4)
+        self.assertEqual(len(self.github.messages), 5)
 
     def test_what_is_refused(self):
         self.ask("POST", "/projects", {"sources": [{"repo": self.CODE}]})
@@ -233,6 +238,9 @@ class Admin(unittest.TestCase):
             (400, {"sources": [{"repo": plain}]}),
             (400, {"sources": [{"repo": plain, "tag": 'v{version}"\nx = "'}]}),
             (400, {"sources": [{"repo": plain, "path": "../x"}]}),
+            (400, {"sources": [{"repo": self.DOCS, "path": []}]}),
+            (400, {"sources": [{"repo": self.DOCS, "path": ["src", "../x"]}]}),
+            (400, {"sources": [{"repo": self.DOCS, "path": ["src", 3]}]}),
             (400, {"sources": [{"repo": self.CODE}, {"repo": self.DOCS, "branch": "9.x"}]}),
             (400, {"sources": [{"repo": self.CODE}], "name": "../x"}),
             (400, {"sources": []}),

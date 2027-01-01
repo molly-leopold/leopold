@@ -731,12 +731,13 @@ fn page_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
         .filter(|f| !matches!(f.parsed, Parsed::Printed))
         .map(|f| ((f.repo, f.path), f))
         .collect();
+    let sites = sites(read);
     for file in read {
         let Parsed::Page(page) = &file.parsed else {
             continue;
         };
         for (address, at) in &page.links {
-            if let Some(to) = target(file, address, &paths) {
+            if let Some(to) = target(file, address, &paths, &sites) {
                 edges.add(&Edge {
                     from: file.holder(*at),
                     kind: "links_to",
@@ -828,8 +829,60 @@ fn lone_name(text: &str, place: At) -> (&str, At) {
     (name, [start, start + name.len()])
 }
 
+/// Where a website shows a page of the documentation. Numbers that only put pages in order are left
+/// out, as in `docs/08-styling/04-icons.md`, which is `styling/icons`. A package with its own `docs`
+/// folder is shown under its name, so `packages/forms/docs/03-select.md` is `forms/select`.
+fn site(path: &str) -> String {
+    let path = path.rsplit_once('.').map_or(path, |(name, _)| name);
+    let parts: Vec<&str> = path.split('/').collect();
+    let start = match parts.iter().rposition(|p| *p == "docs") {
+        Some(docs) => docs.saturating_sub(1),
+        None => 0,
+    };
+    let parts: Vec<&str> = parts[start..]
+        .iter()
+        .filter(|p| **p != "docs")
+        .map(|p| {
+            p.split_once('-')
+                .filter(|(n, name)| {
+                    !name.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+                })
+                .map_or(*p, |(_, name)| name)
+        })
+        .collect();
+    parts.join("/")
+}
+
+/// Every page by where a website shows it. A folder leads to its first page. An address that two
+/// pages share leads to none of them.
+fn sites<'a>(read: &'a [Read]) -> HashMap<(&'a str, String), Option<&'a Read<'a>>> {
+    let mut sites = HashMap::new();
+    for file in read
+        .iter()
+        .filter(|f| f.places.is_none() && matches!(f.parsed, Parsed::Page(_)))
+    {
+        let place = site(file.path);
+        let folder = place
+            .rsplit_once('/')
+            .filter(|(_, name)| matches!(*name, "overview" | "index" | "README"))
+            .map(|(folder, _)| folder.to_owned());
+        for place in folder.into_iter().chain([place]) {
+            sites
+                .entry((file.repo, place))
+                .and_modify(|page| *page = None)
+                .or_insert(Some(file));
+        }
+    }
+    sites
+}
+
 /// What a link inside the documentation points to. A link to another site is not part of the graph.
-fn target(file: &Read, address: &str, paths: &HashMap<(&str, &str), &Read>) -> Option<String> {
+fn target(
+    file: &Read,
+    address: &str,
+    paths: &HashMap<(&str, &str), &Read>,
+    sites: &HashMap<(&str, String), Option<&Read>>,
+) -> Option<String> {
     let (path, anchor) = address.split_once('#').unwrap_or((address, ""));
     let path = path.split('?').next().unwrap_or_default();
     if address.starts_with("//") || path.contains(':') || (path.is_empty() && anchor.is_empty()) {
@@ -839,13 +892,22 @@ fn target(file: &Read, address: &str, paths: &HashMap<(&str, &str), &Read>) -> O
         file
     } else {
         // A website puts its pages under an address such as `/docs/{{version}}/`.
-        let full = match (path.split_once("{{version}}/"), path.strip_prefix('/')) {
-            (Some((_, rest)), _) | (None, Some(rest)) => join("", rest),
-            (None, None) => join(file.path.rsplit_once('/').map_or("", |(f, _)| f), path),
+        let top = match (path.split_once("{{version}}/"), path.strip_prefix('/')) {
+            (Some((_, rest)), _) | (None, Some(rest)) => Some(rest),
+            (None, None) => None,
         };
+        let from = |place: &str| match top {
+            Some(rest) => join("", rest),
+            None => join(place.rsplit_once('/').map_or("", |(f, _)| f), path),
+        };
+        let full = from(file.path);
         let found = [full.clone(), format!("{full}.md")]
             .iter()
-            .find_map(|p| paths.get(&(file.repo, p.as_str())).copied());
+            .find_map(|p| paths.get(&(file.repo, p.as_str())).copied())
+            .or_else(|| {
+                let place = from(&site(file.path));
+                sites.get(&(file.repo, place)).copied().flatten()
+            });
         match found {
             Some(page) => page,
             None if anchor.is_empty() => return Some(full),

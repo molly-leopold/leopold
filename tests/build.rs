@@ -268,6 +268,61 @@ fn a_graph_keeps_the_rules_and_ignores_the_order_of_files() {
 }
 
 #[test]
+fn a_link_finds_the_page_that_a_website_shows_there() {
+    let file = |path: &str, text: &str| File {
+        repo: "https://example.com/code".to_owned(),
+        path: path.to_owned(),
+        content: Content::Bytes(text.as_bytes().to_vec()),
+    };
+    let select = "packages/forms/docs/03-select.md";
+    let links =
+        "[a](../styling/icons#size) [b](../actions) [c](overview) [d](../twice) [e](../none)";
+    let texts = graph::build(&[
+        file(select, links),
+        file("packages/forms/docs/01-overview.md", "Forms.\n"),
+        file("packages/actions/docs/01-overview.md", "Actions.\n"),
+        file("docs/08-styling/04-icons.md", "# Size\n"),
+        file("docs/01-twice.md", "One.\n"),
+        file("docs/02-twice.md", "Two.\n"),
+    ])
+    .unwrap();
+    let edges: Vec<Value> = texts[1]
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    for to in [
+        "docs/08-styling/04-icons.md#size",
+        "packages/actions/docs/01-overview.md",
+        "packages/forms/docs/01-overview.md",
+        "packages/forms/twice",
+        "packages/forms/none",
+    ] {
+        assert!(has(&edges, select, "links_to", to), "{to}");
+    }
+}
+
+#[test]
+fn several_folders_of_one_repository_are_read() {
+    let (_lab, project) = filled("several");
+    let sources = lab::SOURCES.replace("\"src\"", "[\"src/*\", \"outside.php\"]");
+    fs::write(
+        project.join("sources.toml"),
+        sources.replace("\".\"", "\"cache.md\""),
+    )
+    .unwrap();
+    let nodes = rows(&built(&project), "nodes.jsonl");
+    let mut found: Vec<&str> = nodes
+        .iter()
+        .filter(|n| n["kind"] == "file" || n["kind"] == "page")
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    found.sort_unstable();
+    assert_eq!(found.len(), 7, "{found:?}");
+    assert!(found.contains(&"cache.md") && found.contains(&"outside.php"));
+    assert!(found.contains(&"src/Queue/Worker.php") && !found.contains(&"queues.md"));
+}
+
+#[test]
 fn a_build_saves_one_entry_and_leaves_other_files_alone() {
     let (_lab, project) = filled("history");
     fs::write(project.join("notes.txt"), "mine").unwrap();
