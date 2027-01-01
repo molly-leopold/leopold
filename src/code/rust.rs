@@ -398,7 +398,7 @@ impl<'t> Reader<'t> {
                     .map(|(first, rest)| self.outside(first, rest));
                 return Target::sure(rest.unwrap_or_default());
             }
-            "crate" => return Target::sure(with(&[self.krate.clone()])),
+            "crate" => return Target::sure(with(std::slice::from_ref(&self.krate))),
             "self" => return Target::sure(with(module)),
             "super" => {
                 let mut around = module.clone();
