@@ -433,3 +433,43 @@ fn go_and_php_share_a_graph() {
     assert!(!has(&parsed[1], "docs.md", "may_name", job));
     assert_eq!(parsed[2][0]["file"], "queue/broken.go");
 }
+
+#[test]
+fn restructured_text_names_the_code_of_python() {
+    let file = |path: &str, text: &str| File {
+        repo: "https://example.com/code".to_owned(),
+        path: path.to_owned(),
+        content: Content::Bytes(text.as_bytes().to_vec()),
+    };
+    let files = [
+        file("src/app/__init__.py", "from .main import App as App\n"),
+        file("src/app/extra/__init__.py", ""),
+        file("src/app/base.py", "class Base:\n    def run(self): pass\n"),
+        file("src/app/main.py", "from .base import Base\n\nclass App(Base):\n    def stop(self): pass\n"),
+        file("docs/conf.py", "source_suffix = {\".txt\": \"restructuredtext\"}\n"),
+        file("docs/index.txt", "Home\n====\n\nSee :doc:`/more/api`, :ref:`stop` and :mod:`app.extra`.\n\n>>> from app import App\n>>> App().stop()\n"),
+        file("docs/more/api.rst", "API\n===\n\n.. module:: app\n\n.. _stop:\n\nHow to stop\n-----------\n\n.. class:: App\n\n   Call :meth:`run` or :meth:`~app.App.stop`, not :class:`other.App`.\n\nThen :meth:`.App.stop`.\n"),
+        file("notes.txt", "Home\n====\n"),
+    ];
+    let parsed = graph::build(&files).unwrap().map(|t| {
+        t.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect::<Vec<Value>>()
+    });
+    check_rules(&parsed);
+    let (home, stop) = ("docs/index.txt#home", "docs/more/api.rst#how-to-stop");
+    for (from, kind, to) in [
+        (home, "links_to", "docs/more/api.rst"),
+        (home, "links_to", stop),
+        (home, "names", "src/app/extra/__init__.py"),
+        (home, "names", "app.main.App"),
+        ("docs/more/api.rst#api", "names", "src/app/__init__.py"),
+        (stop, "names", "app.main.App"),
+        (stop, "names", "app.main.App.stop"),
+        (stop, "names", "app.base.Base.run"),
+    ] {
+        assert!(has(&parsed[1], from, kind, to), "{from} {kind} {to}");
+    }
+    assert!(!parsed[0].iter().any(|n| n["id"] == "notes.txt#home"));
+    assert!(parsed[2].is_empty());
+}

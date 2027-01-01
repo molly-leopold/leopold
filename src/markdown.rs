@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::code::Language;
+use crate::rest::Ref;
 use crate::text::At;
 
 #[derive(Debug)]
@@ -49,6 +50,10 @@ pub struct Page {
     pub code: Vec<(Code, At)>,
     /// What the page says PHP itself has. Only the PHP manual says so.
     pub declared: Vec<Declared>,
+    /// What the marks of reStructuredText lead to.
+    pub refs: Vec<(Ref, At)>,
+    /// The places that other pages can name, which only reStructuredText has.
+    pub labels: HashMap<String, usize>,
 }
 
 /// A type, member or function that a page of the PHP manual describes.

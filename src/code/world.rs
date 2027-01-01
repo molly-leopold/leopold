@@ -22,6 +22,8 @@ struct Spot {
     files: Vec<String>,
     /// The imports of a module that other files can use. One without a name brings in every name.
     uses: Vec<(Option<String>, Path)>,
+    /// What a class of Python extends, so that what it inherits is found too.
+    bases: Vec<Target>,
 }
 
 /// An item with its ID.
@@ -243,6 +245,10 @@ impl World {
         new.name.clone_from(&item.name);
         new.kind = item.kind;
         new.public = public;
+        if language == Language::Python {
+            let bases = item.links.iter().filter(|l| l.kind == "extends");
+            new.bases = bases.map(|l| l.to.clone()).collect();
+        }
         spot
     }
 
@@ -298,6 +304,9 @@ impl World {
         open: &mut Vec<Key>,
     ) -> Option<usize> {
         let child = self.member(language, spot, name);
+        if child.is_none() && !self.spots[spot].bases.is_empty() {
+            return self.inherited(language, spot, name, last, open);
+        }
         if child.is_some_and(|c| self.spots[c].id.is_some()) || self.spots[spot].uses.is_empty() {
             return child;
         }
@@ -349,6 +358,32 @@ impl World {
         found
     }
 
+    /// What a class has from the classes that it extends.
+    fn inherited(
+        &self,
+        language: Language,
+        spot: usize,
+        name: &str,
+        last: bool,
+        open: &mut Vec<Key>,
+    ) -> Option<usize> {
+        let key = (spot, name.to_owned(), last);
+        // A class may seem to extend itself when another one has its name.
+        if open.contains(&key) {
+            return None;
+        }
+        open.push(key);
+        let found = self.spots[spot].bases.iter().find_map(|base| {
+            let (base, _) = base.tries.iter().find_map(|path| {
+                let found = self.walk(language, path, open);
+                (found.1 == path.len()).then_some(found)
+            })?;
+            self.step(language, base, name, last, open)
+        });
+        open.pop();
+        found
+    }
+
     /// The ID that a link in the code leads to.
     pub fn id(&self, language: Language, target: &Target) -> Option<String> {
         let known = target.tries.iter().find_map(|path| {
@@ -360,6 +395,15 @@ impl World {
             spot.id.as_ref().or(file).cloned()
         });
         known.or_else(|| target.otherwise.as_ref().map(|path| language.write(path)))
+    }
+
+    /// The ID of the first of these full names that there is.
+    pub fn known(&self, language: Language, tries: &[Path]) -> Option<String> {
+        let target = Target {
+            tries: tries.to_vec(),
+            otherwise: None,
+        };
+        self.id(language, &target)
     }
 
     /// The last item on a path, and how many parts lead to it.

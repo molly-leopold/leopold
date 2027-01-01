@@ -10,6 +10,7 @@ use crate::epub::{self, Chapter, Places};
 use crate::markdown::{self, join, Code, Page};
 use crate::pdf::{self, Pdf};
 use crate::php::{self, Php};
+use crate::rest::{self, Ref, Roots};
 use crate::template::{self, Template, Templates};
 use crate::text::{self, At, Token};
 use crate::{archive, site, web};
@@ -170,6 +171,10 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
     let mut edges = Rows::default();
     let mut gaps = Rows::default();
     let named = identify(files);
+    let roots = Roots::new(files.iter().filter_map(|f| match &f.content {
+        Content::Bytes(bytes) => Some((f.repo.as_str(), f.path.as_str(), &bytes[..])),
+        _ => None,
+    }));
     let mut books = Vec::new();
     for (id, file) in &named {
         books.push(book(id, file, &mut nodes, &mut edges, &mut gaps)?);
@@ -179,6 +184,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
         _ => None,
     }));
     let mut read = Vec::new();
+    let mut empty = Vec::new();
     for ((id, file), book) in named.into_iter().zip(&mut books) {
         if let Some(pages) = book {
             read.extend(pages.iter_mut().map(|page| {
@@ -201,7 +207,12 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
             }));
             continue;
         }
-        let kind = if is_page(&file.path) { "page" } else { "file" };
+        let marked = roots.is_page(&file.repo, &file.path);
+        let kind = if marked || is_page(&file.path) {
+            "page"
+        } else {
+            "file"
+        };
         let bytes = match &file.content {
             Content::Bytes(bytes) | Content::Book(bytes) | Content::Site(bytes) => bytes,
             Content::Other(reason) => {
@@ -238,9 +249,16 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
                 at,
                 text: None,
             })?;
+            // An empty `__init__.py` still makes its folder a package that has a name.
+            if let Some(python @ Language::Python) = Language::of_file(&file.path) {
+                let code = code::read(python, &file.repo, &file.path, "", &layout)?;
+                empty.push((id, code));
+            }
             continue;
         };
-        let parsed = if kind == "page" {
+        let parsed = if marked {
+            Parsed::Page(rest::read(text))
+        } else if kind == "page" {
             Parsed::Page(markdown::read(text))
         } else if is_php(&file.path) {
             Parsed::Php(php::read(text)?)
@@ -279,7 +297,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
         });
     }
 
-    let world = place_items(&mut read, &layout);
+    let world = place_items(&mut read, &empty, &layout);
     for file in &read {
         for item in &file.items {
             nodes.add(&Node {
@@ -307,6 +325,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
     );
     template_edges(&read, &templates, &mut edges)?;
     page_edges(&read, &world, &mut edges)?;
+    rest_edges(&read, &world, &roots, &mut edges)?;
     printed_edges(&read, &world, &mut edges)?;
     let [chunks, tokens] = passages(&read, &mut nodes, &mut edges)?;
     Ok([nodes, edges, gaps, chunks, tokens].map(Rows::text))
@@ -579,7 +598,7 @@ fn identify(files: &[File]) -> Vec<(String, &File)> {
 
 /// Gives every type, member and section its ID. When a name is declared again, as PHP allows inside
 /// conditions, the later ones get `~2`, `~3` and so on.
-fn place_items(read: &mut [Read], layout: &Layout) -> World {
+fn place_items(read: &mut [Read], empty: &[(String, code::Code)], layout: &Layout) -> World {
     let mut used: HashMap<String, usize> = HashMap::new();
     let mut unique = |id: String| {
         let count = used.entry(id.clone()).or_default();
@@ -655,6 +674,7 @@ fn place_items(read: &mut [Read], layout: &Layout) -> World {
             Parsed::Code(code) => Some((file.items[0].id.as_str(), code)),
             _ => None,
         })
+        .chain(empty.iter().map(|(id, code)| (id.as_str(), code)))
         .collect();
     let (world, placed) = World::new(&codes, layout, &mut unique);
     let coded = read
@@ -1088,6 +1108,72 @@ fn site(path: &str) -> String {
         })
         .collect();
     parts.join("/")
+}
+
+/// Links from the marks of reStructuredText, to pages, places with a name and the code of Python.
+fn rest_edges(read: &[Read], world: &World, roots: &Roots, edges: &mut Rows) -> Result<(), String> {
+    let mut paths: HashMap<(&str, &str), &str> = HashMap::new();
+    let mut labels: HashMap<(&str, &str, &str), &str> = HashMap::new();
+    for file in read.iter().filter(|f| f.places.is_none()) {
+        paths.insert((file.repo, file.path), &file.items[0].id);
+        if let Parsed::Page(page) = &file.parsed {
+            let top = roots.top(file.repo, file.path);
+            for (label, at) in &page.labels {
+                let to = file.holder([*at, *at + 1]);
+                labels.entry((file.repo, top, label)).or_insert(to);
+            }
+        }
+    }
+    let described = rest::Described::new(
+        read.iter()
+            .filter_map(|file| match &file.parsed {
+                Parsed::Page(page) => Some(&page.refs),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|(to, _)| match to {
+                Ref::Item(tries) => Some((tries, world.known(Language::Python, tries)?)),
+                _ => None,
+            }),
+    );
+    for file in read {
+        let Parsed::Page(page) = &file.parsed else {
+            continue;
+        };
+        let top = roots.top(file.repo, file.path);
+        for (to, at) in &page.refs {
+            let (kind, found) = match to {
+                Ref::Name(tries) | Ref::Item(tries) | Ref::End(tries) => {
+                    let found = world.known(Language::Python, tries);
+                    let end = || match to {
+                        Ref::End(tries) => described.find(tries.last()?),
+                        _ => None,
+                    };
+                    ("names", found.or_else(end))
+                }
+                Ref::Label(label) => {
+                    let found = labels.get(&(file.repo, top, label.as_str()));
+                    ("links_to", found.map(|to| (*to).to_owned()))
+                }
+                Ref::Page(_) | Ref::File(_) => {
+                    let places = rest::places(top, file.path, to);
+                    let found = places
+                        .iter()
+                        .find_map(|p| paths.get(&(file.repo, p.as_str())));
+                    ("links_to", found.map(|to| (*to).to_owned()))
+                }
+            };
+            if let Some(to) = found {
+                edges.add(&Edge {
+                    from: file.holder(*at),
+                    kind,
+                    to: &to,
+                    at: file.place(*at),
+                })?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every page by where a website shows it. A folder leads to its first page. An address that two

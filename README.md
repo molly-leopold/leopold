@@ -172,7 +172,7 @@ Leopold reads the code of these languages. Any other file is in the graph as pla
 - In Rust a field is `Job.name`, because a method may be `Job::name`. The name of a macro ends in `!`.
 - What a type does for a trait is an item, such as `<app::Job as std::fmt::Display>`, with an `implements` link to the trait and a `names` link to the type. `#[derive]` and code that a macro makes are left out.
 - In JavaScript a module is a file, so a full name holds its path in the package. Minified files and `node_modules` are plain text, and so are `.vue` and `.svelte` files.
-- In Python the packages in a full name are the folders with an `__init__.py`. Values that only a method gives, such as `self.name = ...`, are left out.
+- In Python the packages in a full name are the folders from the first one with an `__init__.py` down. Values that only a method gives, such as `self.name = ...`, are left out.
 - The names that Sphinx marks in Python, such as ``:class:`Flask` ``, are `names` links.
 
 To add a language, see the top of `src/code.rs`.
@@ -329,6 +329,9 @@ Some rules are easy to miss:
 - `names` means the text settles which item it is: it gives the full name, or the same block of code imports it. `may_name` is a short name, with one edge for each candidate.
 - A short name counts only inside code. A word alone in inline code, such as `dispatch`, may name every method or function called that.
 - Files are named from the folder that `path` gives. When `path` is a list, they are named from the top of the repository.
+- Documentation is Markdown or reStructuredText (`.rst`), which most Python projects use. A `.txt` file counts too when the `conf.py` of Sphinx says so, as in Django, so `path` must hold that file.
+- In reStructuredText, a mark such as ``:meth:`Flask.run` `` is a `names` link to the code of Python, also when a class inherits the method or a package exports it under a shorter name. `:doc:`, `:ref:` and lists of pages are `links_to`. A mark for something that the graph does not hold, such as a class of another project, gives no link.
+- A section of reStructuredText is called what Sphinx calls it in the address of the page.
 - A link that matches no file is followed as on a website: `styling/icons` finds `docs/08-styling/04-icons.md`, `forms/select` finds `packages/forms/docs/03-select.md`, and a folder finds its overview.
 - When two sources have a file with the same path, its name starts with the address of its source.
 - When a name is declared more than once, the later ones end in `~2`, `~3` and so on.

@@ -23,7 +23,7 @@ const BRANCHES: [&str; 5] = [
 ];
 /// Names of repositories that say nothing about the project. Its owner does.
 const GENERIC: [&str; 3] = ["framework", "core", "src"];
-const README: &str = "README.md";
+const READMES: [&str; 2] = ["README.md", "README.rst"];
 /// Packages of Laravel whose page in its documentation has another name. An empty one has no page:
 /// `helpers.md` is about the helpers of the framework.
 const PAGES: [(&str, &str); 9] = [
@@ -172,7 +172,7 @@ fn repository(input: &mut impl BufRead) -> Result<Plan, String> {
     let mut read = ask_paths(input, "Folders and files of the code", &usual, &files)?;
 
     let within = docs_paths(&files);
-    let folder = within.iter().any(|p| p != README);
+    let folder = within.iter().any(|p| !READMES.contains(&p.as_str()));
     let beside = if folder { None } else { docs_beside(&code) };
     let found = |what: &str| format!(" (found {what})");
     let inside = if within.is_empty() {
@@ -651,18 +651,21 @@ fn docs_paths(files: &[String]) -> Vec<String> {
         Paths::Many(vec![(*path).to_owned()])
             .pick(&names)
             .is_ok_and(|found| {
-                found
-                    .iter()
-                    .any(|(_, f)| has_ending(f, &["md", "pdf", "epub"]))
+                found.iter().any(|(_, f)| {
+                    has_ending(f, &["md", "rst", "pdf", "epub"]) || f.ends_with("/conf.py")
+                })
             })
     };
-    let top = ["docs", "doc", "documentation"].into_iter().find(has_pages);
+    let top = ["docs", "doc", "Doc", "documentation"]
+        .into_iter()
+        .find(has_pages);
     let packages = Some("packages/*/docs").filter(has_pages);
     let found: Vec<String> = top.into_iter().chain(packages).map(str::to_owned).collect();
-    if found.is_empty() && names.contains(&README) {
-        return vec![README.to_owned()];
+    let first = READMES.iter().find(|name| names.contains(name));
+    match first {
+        Some(first) if found.is_empty() => vec![(*first).to_owned()],
+        _ => found,
     }
-    found
 }
 
 fn has_ending(file: &str, endings: &[&str]) -> bool {
@@ -909,7 +912,7 @@ mod tests {
             code_paths(None, &["go.mod", "src/a.go"].map(str::to_owned)),
             ["."]
         );
-        assert_eq!(docs_paths(&files), [README]);
+        assert_eq!(docs_paths(&files), [READMES[0]]);
 
         let paths = [
             "a/x/src", "b/x/src", "a/y/src", "b/y/src", "a/z/src", "c.php",

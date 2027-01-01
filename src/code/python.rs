@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 use super::{
-    children, field, fields, folder, inside, place, Code, Item, Language, Link, Owner, Path,
-    Target, Use,
+    children, field, fields, folder, folders, inside, place, Code, Item, Language, Link, Owner,
+    Path, Target, Use,
 };
 use crate::text::At;
 
@@ -71,9 +71,12 @@ impl Packages {
 
     /// The name of a file as a module, and the folder that holds its first package.
     fn module<'p>(&self, repo: &str, path: &'p str) -> (Path, &'p str) {
+        // Python also takes a folder without the file, when it stands in a package.
         let mut around = folder(path);
+        let has = |f: &&str| self.0.contains(&(repo.to_owned(), (*f).to_owned()));
+        let top = folders(around).filter(|f| !f.is_empty()).filter(has).last();
         let mut parts = vec![stem(path).to_owned()];
-        while !around.is_empty() && self.0.contains(&(repo.to_owned(), around.to_owned())) {
+        while top.is_some_and(|top| around.len() >= top.len()) {
             parts.push(inside(around, folder(around)).to_owned());
             around = folder(around);
         }
@@ -88,6 +91,9 @@ impl Packages {
 /// The text with `0;` for the `lazy` of `lazy import`, which Python 3.15 added and the parser does not
 /// know. Spaces alone would change the block that the line is in.
 pub fn readable(text: &str) -> Cow<'_, str> {
+    if text.trim_start().starts_with(">>>") {
+        return Cow::Owned(typed(text));
+    }
     if !text.contains("lazy ") {
         return Cow::Borrowed(text);
     }
@@ -100,6 +106,24 @@ pub fn readable(text: &str) -> Cow<'_, str> {
         Cow::Borrowed(line)
     });
     Cow::Owned(lines.collect())
+}
+
+/// The code in an example as typed in Python itself. The prompts and the answers become spaces.
+fn typed(text: &str) -> String {
+    let mut found = String::new();
+    for line in text.split_inclusive('\n') {
+        let code = line.trim_start();
+        let indent = line.len() - code.len();
+        if code.starts_with(">>>") || code.starts_with("...") {
+            found.push_str(&line[..indent]);
+            found.push_str("   ");
+            found.push_str(&code[3..]);
+        } else {
+            let blank = |b: u8| if b == b'\n' { '\n' } else { ' ' };
+            found.extend(line.bytes().map(blank));
+        }
+    }
+    found
 }
 
 fn stem(path: &str) -> &str {
@@ -126,9 +150,12 @@ fn is_closed(path: &str, module: &[String], around: &str) -> bool {
         || name.ends_with("_test")
         || module.first().is_some_and(|m| m == "test")
         || around.split('/').any(|part| part == "test")
-        || folders
-            .split('/')
-            .any(|part| matches!(part, "tests" | "examples" | "scripts" | "docs" | "docs_src"))
+        || folders.split('/').any(|part| {
+            matches!(
+                part,
+                "tests" | "examples" | "scripts" | "docs" | "docs_src" | "Doc"
+            )
+        })
 }
 
 struct Reader<'t> {
@@ -643,6 +670,7 @@ def make(): pass
         for (path, module) in [
             ("src/pkg/sub/app.py", "pkg.sub.app"),
             ("src/pkg/sub/__init__.py", "pkg.sub"),
+            ("src/pkg/plain/app.py", "pkg.plain.app"),
             ("src/script.py", "script"),
         ] {
             assert_eq!(code(path).module.join("."), module);
@@ -708,6 +736,24 @@ def make(): pass
         assert!(uses.contains(&(Some("current"), "pkg.sub.globals.request".into())));
         assert!(uses.contains(&(None, "pkg.other".into())));
         assert!(!uses.iter().any(|u| u.0 == Some("socket")));
+    }
+
+    #[test]
+    fn reads_code_that_stands_further_in() {
+        let text = "\n    from a import b\n\n    def c():\n        return b\n\n    class D(b):\n        x = 1\n\n    e = 1\n";
+        let code = read(Language::Python, "r", "a.py", text, &Layout::default()).unwrap();
+        assert!(code.gaps.is_empty(), "{:?}", code.gaps);
+        let names: Vec<_> = code.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["c", "D", "x", "e"]);
+    }
+
+    #[test]
+    fn reads_what_is_typed_in_python() {
+        let text = "  >>> from a import (\n  ...     b)\n  >>> b(1)\n  {'é': 2}\n\n  >>> def c():\n  ...     pass\n";
+        let code = read(Language::Python, "r", "", text, &Layout::default()).unwrap();
+        assert!(code.gaps.is_empty());
+        assert_eq!(code.uses[0].to, ["a", "b"]);
+        assert_eq!(code.items[0].name, "c");
     }
 
     #[test]
