@@ -6,6 +6,7 @@
 //! documentation uses.
 
 mod go;
+mod javascript;
 mod rust;
 mod world;
 
@@ -24,10 +25,12 @@ pub type Path = Vec<String>;
 pub enum Language {
     Go,
     Rust,
+    /// TypeScript too.
+    JavaScript,
 }
 
 impl Language {
-    pub const ALL: [Self; 2] = [Self::Go, Self::Rust];
+    pub const ALL: [Self; 3] = [Self::Go, Self::Rust, Self::JavaScript];
 
     /// The language of a file. Files that the tools of a language pass over have none.
     #[must_use]
@@ -36,6 +39,9 @@ impl Language {
         match end {
             "go" if go::is_read(path) => Some(Self::Go),
             "rs" => Some(Self::Rust),
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
+                javascript::is_own(path).then_some(Self::JavaScript)
+            }
             _ => None,
         }
     }
@@ -46,6 +52,9 @@ impl Language {
         match label.to_ascii_lowercase().as_str() {
             "go" | "golang" => Some(Self::Go),
             "rust" | "rs" => Some(Self::Rust),
+            "javascript" | "js" | "jsx" | "mjs" | "cjs" | "typescript" | "ts" | "tsx" => {
+                Some(Self::JavaScript)
+            }
             _ => None,
         }
     }
@@ -53,7 +62,7 @@ impl Language {
     /// What stands between the parts of a name.
     fn joint(self) -> &'static str {
         match self {
-            Self::Go => ".",
+            Self::Go | Self::JavaScript => ".",
             Self::Rust => "::",
         }
     }
@@ -69,11 +78,52 @@ impl Language {
     }
 
     fn write(self, path: &[String]) -> String {
-        path.join(self.joint())
+        match (self, path) {
+            // The module is a file, which has dots of its own.
+            (Self::JavaScript, [module, rest @ ..]) if !rest.is_empty() => {
+                format!("{module}:{}", rest.join("."))
+            }
+            _ => path.join(self.joint()),
+        }
+    }
+
+    /// The full name of a member of an item.
+    fn write_member(self, holder: &str, name: &str) -> String {
+        // A sign in front is the joint.
+        let joint = if name.starts_with('.') {
+            ""
+        } else {
+            self.joint()
+        };
+        format!("{holder}{joint}{name}")
+    }
+
+    /// True when the text of a file is worth reading as code.
+    #[must_use]
+    pub fn reads(self, text: &str) -> bool {
+        match self {
+            Self::JavaScript => javascript::is_read(text),
+            _ => true,
+        }
+    }
+
+    /// The grammars that fit a file, the best first.
+    fn grammars(self, path: &str) -> Vec<tree_sitter::Language> {
+        let tsx = tree_sitter_typescript::LANGUAGE_TSX;
+        if self != Self::JavaScript {
+            return vec![self.grammar()];
+        }
+        match path.rsplit('.').next().unwrap_or_default() {
+            "ts" | "mts" | "cts" => vec![tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()],
+            // Some files hold types that only TypeScript should have.
+            "js" | "jsx" | "mjs" | "cjs" => vec![self.grammar(), tsx.into()],
+            _ => vec![tsx.into()],
+        }
     }
 
     fn grammar(self) -> tree_sitter::Language {
         match self {
+            Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
             Self::Go => tree_sitter_go::LANGUAGE.into(),
             Self::Rust => tree_sitter_rust::LANGUAGE.into(),
         }
@@ -83,7 +133,7 @@ impl Language {
     fn always_qualifies(self) -> bool {
         match self {
             Self::Go => true,
-            Self::Rust => false,
+            Self::Rust | Self::JavaScript => false,
         }
     }
 
@@ -92,14 +142,15 @@ impl Language {
         match self {
             Self::Go => false,
             Self::Rust => matches!(name, "None" | "Some" | "Ok" | "Err"),
+            Self::JavaScript => matches!(name, "default" | "constructor"),
         }
     }
 
-    /// True when an import is also a name that other files can use.
-    fn shares_imports(self) -> bool {
+    /// True when a module is one file.
+    fn has_file_modules(self) -> bool {
         match self {
             Self::Go => false,
-            Self::Rust => true,
+            Self::Rust | Self::JavaScript => true,
         }
     }
 }
@@ -176,6 +227,8 @@ pub struct Use {
     /// The new name, or nothing when it brings in every name there is.
     pub name: Option<String>,
     pub to: Path,
+    /// True when other files can use the name too.
+    pub shared: bool,
 }
 
 /// What one file holds.
@@ -212,6 +265,7 @@ impl Code {
 pub struct Layout {
     go: go::Modules,
     rust: rust::Crates,
+    javascript: javascript::Packages,
 }
 
 impl Layout {
@@ -220,16 +274,27 @@ impl Layout {
         let mut layout = Self::default();
         for (repo, path, bytes) in files {
             let name = path.rsplit('/').next().unwrap_or_default();
+            if Language::of_file(path) == Some(Language::JavaScript) {
+                layout.javascript.add_file(repo, path);
+                continue;
+            }
             let Ok(text) = std::str::from_utf8(bytes) else {
                 continue;
             };
             match name {
                 "go.mod" => layout.go.add(repo, folder(path), text),
                 "Cargo.toml" => layout.rust.add(repo, folder(path), text),
+                "package.json" => layout.javascript.add(repo, folder(path), text),
                 _ => {}
             }
         }
         layout
+    }
+
+    /// What the name of a package leads to, where that is a file.
+    fn ways(&self) -> Vec<(Language, Use)> {
+        let ways = self.javascript.ways().into_iter();
+        ways.map(|way| (Language::JavaScript, way)).collect()
     }
 }
 
@@ -244,28 +309,44 @@ pub fn read(
     text: &str,
     layout: &Layout,
 ) -> Result<Code, String> {
-    let tree = parse(language, text)?;
+    let tree = parse(language, path, text)?;
     let root = tree.root_node();
     let mut code = match language {
         Language::Go => go::read(text, root, &layout.go, repo, path),
         Language::Rust => rust::read(text, root, &layout.rust, repo, path),
+        Language::JavaScript => javascript::read(text, root, &layout.javascript, repo, path),
     };
     code.gaps = gaps(text, root);
     Ok(code)
 }
 
-fn parse(language: Language, text: &str) -> Result<Tree, String> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&language.grammar())
-        .map_err(|e| format!("The {language:?} parser cannot start: {e}"))?;
-    let text = match language {
+fn parse(language: Language, path: &str, text: &str) -> Result<Tree, String> {
+    let readable = match language {
         Language::Go => go::readable(text),
-        Language::Rust => Cow::Borrowed(text),
+        _ => Cow::Borrowed(text),
     };
-    parser
-        .parse(text.as_ref(), None)
-        .ok_or_else(|| format!("The {language:?} parser gave no answer."))
+    let mut best: Option<(usize, Tree)> = None;
+    for grammar in language.grammars(path) {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar)
+            .map_err(|e| format!("The {language:?} parser cannot start: {e}"))?;
+        let tree = parser
+            .parse(readable.as_ref(), None)
+            .ok_or_else(|| format!("The {language:?} parser gave no answer."))?;
+        if !tree.root_node().has_error() {
+            return Ok(tree);
+        }
+        let broken = gaps(text, tree.root_node())
+            .iter()
+            .map(|g| g[1] - g[0])
+            .sum();
+        if best.as_ref().is_none_or(|(least, _)| broken < *least) {
+            best = Some((broken, tree));
+        }
+    }
+    let (_, tree) = best.ok_or("No parser fits the file.")?;
+    Ok(tree)
 }
 
 fn gaps(text: &str, root: Node) -> Vec<At> {
@@ -287,12 +368,12 @@ fn gaps(text: &str, root: Node) -> Vec<At> {
 
 /// The comments, strings and imports of a text, where a word is not the use of a name.
 fn quiet(language: Language, text: &str) -> Result<Vec<At>, String> {
-    let tree = parse(language, text)?;
+    let tree = parse(language, "", text)?;
     let mut found = Vec::new();
     let mut waiting = vec![tree.root_node()];
     while let Some(node) = waiting.pop() {
         let kind = node.kind();
-        let quiet = ["comment", "string", "import"]
+        let quiet = ["comment", "string", "import", "jsx_text"]
             .iter()
             .any(|k| kind.contains(k));
         if quiet || kind == "use_declaration" {

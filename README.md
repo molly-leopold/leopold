@@ -162,13 +162,15 @@ Leopold reads the code of these languages. Any other file is in the graph as pla
 | PHP | `.php` | `Illuminate\Queue\Worker::process` |
 | Go | `.go` | `net/http.Client.Do` |
 | Rust | `.rs` | `tokio::sync::Mutex::lock` |
+| JavaScript and TypeScript | `.js`, `.jsx`, `.ts`, `.tsx` and the like | `@inertiajs/core/src/router.ts:Router.visit` |
 
-- For every language but PHP, `path` must be a folder that holds the file with the name of the package, such as `go.mod` or `Cargo.toml`. Use `path = "."` when in doubt. Without that file, a full name starts with the folder.
+- For every language but PHP, `path` must be a folder that holds the file with the name of the package, such as `go.mod`, `Cargo.toml` or `package.json`. Use `path = "."` when in doubt. Without that file, a full name starts with the folder.
 - A Go package is not an item, because it has many files. An `imports` link ends at its import path.
 - Go does not write down which interfaces a type has, so there are no `implements` links in Go.
 - Files that the `go` tool passes over, such as those in `testdata`, are plain text.
 - In Rust a field is `Job.name`, because a method may be `Job::name`. The name of a macro ends in `!`.
 - What a type does for a trait is an item, such as `<app::Job as std::fmt::Display>`, with an `implements` link to the trait and a `names` link to the type. `#[derive]` and code that a macro makes are left out.
+- In JavaScript a module is a file, so a full name holds its path in the package. Minified files and `node_modules` are plain text, and so are `.vue` and `.svelte` files.
 
 To add a language, see the top of `src/code.rs`.
 
