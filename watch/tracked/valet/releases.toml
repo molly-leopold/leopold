@@ -1,0 +1,9 @@
+[[release]]
+version = "4.15.0"
+repo = "https://github.com/laravel/valet"
+commit = "0ac4d39b4da904faccf0cb881ed7d4b6a639d41c"
+
+[[release]]
+version = "4.15.0"
+repo = "https://github.com/laravel/docs"
+commit = "dbb3ba7baa7fb6f646e0d183682182ffa92858af"
