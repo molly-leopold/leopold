@@ -1,7 +1,7 @@
 //! What each command does, and what it prints.
 
 use std::fs;
-use std::path::Path;
+use std::path::{is_separator, Path, PathBuf};
 
 use crate::issue::{self, Ask};
 use crate::model::{self, Change};
@@ -90,23 +90,80 @@ impl<'a> New<'a> {
     }
 }
 
-/// Makes a folder for a new project, as a git repository with a `sources.toml`.
+/// True for a name such as `laravel`, and false for a path or a web address.
+fn is_name(place: &str) -> bool {
+    !place.is_empty() && !place.starts_with('.') && !place.contains(is_separator)
+}
+
+/// Opens a project by its name from any folder, or by a path or a web address.
 ///
 /// # Errors
-/// When the folder exists, or a source is refused. Nothing is made then.
-pub fn new(folder: &str, new: &New) -> Result<(), String> {
+/// When no project or more than one has the name, or the path or address cannot be opened.
+pub fn open(place: &str) -> Result<PathBuf, String> {
+    if !is_name(place) {
+        return project::open(place);
+    }
+    let mut found = List::open()?.named(place, Path::new("."))?;
+    match found.len() {
+        0 => Err(format!(
+            "There is no project named {place} on this computer. To start it, run:\n  \
+             leopold new {place} <code> [<docs>]\nIf you have it in a folder with another name, give \
+             the path of that folder instead of the name."
+        )),
+        1 => Ok(found.remove(0)),
+        _ => Err(format!(
+            "More than one project is named {place}. Give the path of the one you mean:{}",
+            lines(&found)
+        )),
+    }
+}
+
+fn lines(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| format!("\n  {}", p.display()))
+        .collect()
+}
+
+/// Makes a folder for a new project, as a git repository with a `sources.toml`, and adds it to the
+/// import tracker. A name goes in [`tracker::graphs`], whatever the current folder is.
+///
+/// # Errors
+/// When the project or its folder exists, or a source is refused. Nothing is made then.
+pub fn new(place: &str, new: &New) -> Result<(), String> {
     let sources = new.sources();
     model::sources(&sources)?;
-    let place = Path::new(folder);
-    if place.exists() {
-        return Err(format!("{folder} exists already."));
+    let folder = if is_name(place) {
+        let found = List::open()?.named(place, Path::new("."))?;
+        if !found.is_empty() {
+            return Err(format!("{place} exists already:{}", lines(&found)));
+        }
+        tracker::graphs()
+            .ok_or(
+                "There is no home folder to make the project in. Give a path instead of a name.",
+            )?
+            .join(place)
+    } else {
+        PathBuf::from(place)
+    };
+    let shown = folder.display();
+    if folder.exists() {
+        return Err(format!("{shown} exists already."));
     }
-    let failed = |e: std::io::Error| format!("{folder} cannot be made: {e}");
-    fs::create_dir_all(place).map_err(failed)?;
-    git::init(place)?;
-    fs::write(place.join("sources.toml"), sources).map_err(failed)?;
-    println!("made      {folder}\nNext: leopold {folder} <version>");
+    let failed = |e: std::io::Error| format!("{shown} cannot be made: {e}");
+    fs::create_dir_all(&folder).map_err(failed)?;
+    git::init(&folder)?;
+    fs::write(folder.join("sources.toml"), sources).map_err(failed)?;
+    track(&folder);
+    println!("made      {shown}\nNext: leopold {place} <version>");
     Ok(())
+}
+
+/// Adds a project to the import tracker. The list is a convenience, so it never stops a command.
+fn track(folder: &Path) {
+    if let Err(why) = List::open().and_then(|list| list.add(folder)) {
+        eprintln!("The import tracker will not show this project. {why}");
+    }
 }
 
 /// Records a version and builds its graph, and adds the project to the import tracker.
@@ -114,10 +171,7 @@ pub fn new(folder: &str, new: &New) -> Result<(), String> {
 /// # Errors
 /// When either fails.
 pub fn import(folder: &Path, version: &str) -> Result<Vec<Recorded>, String> {
-    // The tracker is a convenience, so its list never stops an import.
-    if let Err(why) = List::open().and_then(|list| list.add(folder)) {
-        eprintln!("The import tracker will not show this project. {why}");
-    }
+    track(folder);
     let mut results = Vec::new();
     let saved = tracker::import(folder, version, |found| {
         for result in found {
@@ -326,8 +380,9 @@ fn settle(folder: &Path, home: &str, version: &str, asks: &[&Ask]) -> Result<(),
         if moved {
             println!(
                 "left open #{}\n  {version} now points to another commit. To build that one, delete the {version} \
-                 entries from releases.toml and run this again. To keep your graph, close the issue.",
-                ask.number
+                 entries from {} and run this again. To keep your graph, close the issue.",
+                ask.number,
+                folder.join("releases.toml").display()
             );
         } else {
             github::close(home, ask.number, &comment)?;

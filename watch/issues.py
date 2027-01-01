@@ -2,11 +2,13 @@
 
 import json
 import os
+import shlex
 import sys
+import tomllib
 import urllib.error
 
 import github
-from changes import check
+from changes import TRACKED, check
 
 LABEL = "graph-update"
 
@@ -28,6 +30,32 @@ def title(change):
     return f"{name} {version} now points to commit {change['now'][:12]}"
 
 
+def start(project, version):
+    """How to make the project on a computer that does not have it yet, from its tracked sources."""
+    sources = tomllib.loads((TRACKED / project / "sources.toml").read_text())["source"]
+    code = next(s for s in sources if "tag" in s)
+    docs = next((s for s in sources if "branch" in s), None)
+    command = ["leopold", "new", project, code["repo"]]
+    options = [("--path", code["path"], "src"), ("--tag", code["tag"], "v{version}")]
+    if docs:
+        command.append(docs["repo"])
+        options += [("--docs-path", docs["path"], "."), ("--branch", docs["branch"], "{major}.x")]
+    for option, value, usual in options:
+        if value != usual:
+            command += [option, value]
+    made = f"```\n{shlex.join(command)}\n```\n\n"
+    if len(sources) > (2 if docs else 1):
+        listed = f"https://github.com/{github.repository()}/blob/main/watch/tracked/{project}/sources.toml"
+        made += (
+            f"This project has more sources. Replace the `sources.toml` in the new folder with "
+            f"[the tracked one]({listed}).\n\n"
+        )
+    return (
+        f"{made}Then run:\n\n```\nleopold {project} {version}\nleopold publish {project}\n"
+        f"leopold update {project}\n```\n\n"
+    )
+
+
 def body(change):
     """Written to be enough on its own, because it is read in an email."""
     project, version, repo = change["project"], change["version"], change["repo"]
@@ -38,18 +66,16 @@ def body(change):
         if change["recorded"]:
             return (
                 f"{name} {version} was released. The newest graph you have is {change['recorded']}.\n\n"
-                f"To build and publish the new graph, run this beside your `{project}` folder:\n\n"
+                f"To build and publish the new graph, run this from any folder:\n\n"
                 f"```\nleopold update {project}\n```\n\n"
-                f"It closes this issue when it is done.\n\n{source}{skip}"
+                f"It closes this issue when it is done.\n\n"
+                f"If {name} is not on this computer yet, start it first:\n\n"
+                f"{start(project, version)}{source}{skip}"
             )
-        listed = f"https://github.com/{github.repository()}/blob/main/watch/tracked/{project}/sources.toml"
         return (
             f"{name} is tracked, and you have no graph of it. Its newest release is {version}.\n\n"
-            f"To build one, make a folder named `{project}`, run `git init` in it and save "
-            f"[sources.toml]({listed}) there. Then run this beside that folder:\n\n"
-            f"```\nleopold {project} {version}\nleopold publish {project}\n"
-            f"leopold update {project}\n```\n\n"
-            f"The last one closes this issue.\n\n{source}{skip}"
+            f"To build one, run this from any folder:\n\n{start(project, version)}"
+            f"The last command closes this issue.\n\n{source}{skip}"
         )
     if change["change"] == "removed":
         return (
@@ -61,7 +87,7 @@ def body(change):
         f"The release tag of {name} {version} in {repo} was moved after you built its graph.\n\n"
         f"- Your graph: commit {change['recorded']}\n- The tag now: commit {change['now']}\n\n"
         f"Your graph still describes the earlier code. To build it again from the new commit, delete the "
-        f"{version} entries from `{project}/releases.toml`, then run:\n\n"
+        f"{version} entries from `releases.toml` in the project's folder, then run:\n\n"
         f"```\nleopold update {project}\n```\n\n"
         "Close this issue to keep the graph you have."
     )

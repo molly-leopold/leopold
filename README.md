@@ -21,14 +21,16 @@ branch = "{major}.x"
 ```
 
 ```
-leopold ./laravel 12.1.0
+leopold laravel 12.1.0
 ```
+
+This works from any folder. Leopold looks for a project named `laravel` on its list of projects, in `~/graphs` and in the current folder. When it finds more than one, it asks for a path, such as `./laravel`. A path works everywhere a name does.
 
 Leopold adds the commits to `releases.toml`. A source with a `tag` gives the commit of the release. A source with a `branch` gives the commit the branch was at when the release was made.
 
-It then writes the graph to `12.1.0/` and saves it as one entry in the project's git history. Set `git config user.name` and `git config user.email` first. Only `publish` and `update` send anything to GitHub.
+It then writes the graph to `12.1.0/` and saves it as one entry in the project's git history. Set `git config --global user.name` and `git config --global user.email` first. Only `publish` and `update` send anything to GitHub.
 
-A web address works in place of `./laravel`. Leopold copies that project into a new folder first. Use the folder after that.
+A web address works too. Leopold first copies that project into a new folder in the current one. Use its name after that.
 
 If a recorded commit no longer matches, Leopold prints both and keeps the recorded one.
 
@@ -75,7 +77,7 @@ leopold update laravel
 
 | Command | What it does |
 | --- | --- |
-| `new` | Makes the folder, as a git repository with a `sources.toml`. The second address, for the documentation, is optional. |
+| `new` | Makes the folder `~/graphs/laravel`, as a git repository with a `sources.toml`. The second address, for the documentation, is optional. To put the folder somewhere else, give a path, such as `./laravel`. |
 | `publish` | Makes the public repository on GitHub if there is none, and sends the project's history to it. Then adds the project to the watched ones. |
 | `issues` | Lists the open issues that ask for an update. Add a project to see only its own. |
 | `update` | Builds each version that an issue asks for, publishes it, comments with the link and closes the issue. Add a version to build only that one, with or without an issue. |
@@ -158,7 +160,7 @@ leopold ui
 
 This prints the address of a page that only your machine can open. It lists each release you imported, with its status, its dates, its output folder and the exact commits it came from. You can also import a release there, try a failed build again and add a project. Press Ctrl+C to stop it.
 
-A project appears in the list once you import a release of it with Leopold, or add it on the page.
+A project appears in the list once you start it with `leopold new`, import a release of it, or add it on the page.
 
 | Status | Meaning |
 | --- | --- |

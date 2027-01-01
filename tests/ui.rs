@@ -124,7 +124,7 @@ fn a_failed_build_is_kept_until_it_works() {
         .failed
         .as_ref()
         .unwrap()
-        .contains("git config user.name"));
+        .contains("git config --global user.name"));
     assert!(!import.graph && import.entries.is_empty());
 
     named(&project);

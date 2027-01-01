@@ -362,7 +362,7 @@ pub fn identity(project: &Path) -> Result<(), String> {
     for who in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
         run(project, &["-c", "user.useConfigOnly=true", "var", who]).map_err(|_| {
             "git needs a name and email to save with each entry. Both are public if you publish the \
-             project. Run:\n  git config user.name \"<name>\"\n  git config user.email \"<email>\""
+             project. Run:\n  git config --global user.name \"<name>\"\n  git config --global user.email \"<email>\""
         })?;
     }
     Ok(())

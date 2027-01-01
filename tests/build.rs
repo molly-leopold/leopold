@@ -317,7 +317,7 @@ fn no_name_is_made_up_for_an_entry() {
     git(&project, 0, &["config", "user.name", ""]);
     project::record(&project, "1.3.0").unwrap();
     let error = project::build(&project, "1.3.0").unwrap_err();
-    assert!(error.contains("git config user.name"), "{error}");
+    assert!(error.contains("git config --global user.name"), "{error}");
     assert!(!project.join("1.3.0").exists());
 }
 

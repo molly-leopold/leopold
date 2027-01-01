@@ -68,15 +68,20 @@ fn desk(name: &str) -> Desk {
 
 impl Desk {
     fn leopold(&self, args: &[&str]) -> Result<String, String> {
+        self.leopold_in(&self.lab.0, args)
+    }
+
+    fn leopold_in(&self, folder: &Path, args: &[&str]) -> Result<String, String> {
         let path = std::env::var("PATH").unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_leopold"))
             .args(args)
-            .current_dir(&self.lab.0)
+            .current_dir(folder)
             .env(
                 "PATH",
                 format!("{}:{path}", self.lab.0.join("bin").display()),
             )
             .env("LEOPOLD_HOME", self.lab.0.join("home"))
+            .env("HOME", self.lab.0.join("me"))
             .output()
             .unwrap();
         let text = |bytes| String::from_utf8(bytes).unwrap();
@@ -119,13 +124,54 @@ fn a_new_project_is_a_repository_with_its_sources() {
     desk.leopold(&["new", "fresh", code, "https://leopold.invalid/docs"])
         .unwrap();
     assert_eq!(
-        fs::read_to_string(desk.lab.0.join("fresh/sources.toml")).unwrap(),
+        fs::read_to_string(desk.lab.0.join("me/graphs/fresh/sources.toml")).unwrap(),
         lab::SOURCES
     );
     let again = desk.leopold(&["new", "fresh", code]).unwrap_err();
     assert!(again.contains("exists already"), "{again}");
     assert!(desk.leopold(&["new", "other", "/home/me/code"]).is_err());
-    assert!(!desk.lab.0.join("other").exists());
+    assert!(!desk.lab.0.join("me/graphs/other").exists());
+}
+
+#[test]
+fn a_project_is_found_by_name_from_any_folder() {
+    let desk = desk("named");
+    let away = desk.lab.0.join("away");
+    fs::create_dir(&away).unwrap();
+    let issues = |name| desk.leopold_in(&away, &["issues", name]);
+    let error = issues("fresh").unwrap_err();
+    assert!(error.contains("no project named fresh"), "{error}");
+
+    let code = "https://leopold.invalid/code";
+    desk.leopold(&["new", "fresh", code]).unwrap();
+    issues("fresh").unwrap();
+    // One in the usual place needs no list.
+    fs::remove_dir_all(desk.lab.0.join("home")).unwrap();
+    issues("fresh").unwrap();
+
+    // One that was made by its path is found too, unless the name then means two projects.
+    desk.leopold(&["new", "./elsewhere/other", code]).unwrap();
+    issues("other").unwrap();
+    let again = desk.leopold(&["new", "other", code]).unwrap_err();
+    assert!(again.contains("elsewhere/other"), "{again}");
+    desk.leopold(&["new", "./elsewhere/fresh", code]).unwrap();
+    let error = issues("fresh").unwrap_err();
+    assert!(
+        error.contains("More than one") && error.contains("me/graphs/fresh"),
+        "{error}"
+    );
+    issues("../elsewhere/fresh").unwrap();
+}
+
+#[test]
+fn a_folder_that_is_not_a_project_is_passed_over() {
+    let desk = desk("app");
+    desk.leopold(&["new", "fresh", "https://leopold.invalid/code"])
+        .unwrap();
+    let app = desk.lab.0.join("fresh");
+    fs::create_dir(&app).unwrap();
+    git(&app, 0, &["init", "-q"]);
+    desk.leopold(&["issues", "fresh"]).unwrap();
 }
 
 #[test]

@@ -89,7 +89,7 @@ class Issues(unittest.TestCase):
                 return {"html_url": "x"}
             return kept if path.endswith("page=1") else []
 
-        with patch.dict(os.environ, ASSIGN_TO="me"):
+        with patch.dict(os.environ, ASSIGN_TO="me"), patch.object(issues, "start", lambda *_: ""):
             self.assertEqual(issues.prompt([change], call), ["x"])
             self.assertEqual(issues.prompt([change], call), [])
         self.assertEqual(kept[0]["assignees"], ["me"])
@@ -97,7 +97,25 @@ class Issues(unittest.TestCase):
     def test_every_kind_has_words(self):
         for kind, now in [("new", NEW), ("moved", NEW), ("removed", None)]:
             change = dict(project="a", change=kind, version="1", repo=REPO, recorded=OLD, now=now)
-            self.assertNotIn("None", issues.title(change) + issues.body(change))
+            with patch.object(issues, "start", lambda *_: ""):
+                self.assertNotIn("None", issues.title(change) + issues.body(change))
+
+    def test_a_project_is_started_from_its_tracked_sources(self):
+        code = f'[[source]]\nrepo = "{REPO}"\npath = "src"\ntag = "v{{version}}"\n'
+        docs = f'[[source]]\nrepo = "{REPO}-docs"\npath = "."\nbranch = "main"\n'
+        with tempfile.TemporaryDirectory() as folder, patch.object(issues, "TRACKED", Path(folder)):
+            file = Path(folder) / "a" / "sources.toml"
+            file.parent.mkdir()
+            for text, command in [
+                (code, f"leopold new a {REPO}\n"),
+                (code.replace("v{", "{") + docs, f"leopold new a {REPO} {REPO}-docs --tag '{{version}}' --branch main\n"),
+            ]:
+                file.write_text(text)
+                said = issues.start("a", "1.0")
+                self.assertIn(command, said)
+                self.assertNotIn("more sources", said)
+            file.write_text(code + '[[source]]\nfile = "isbn:1"\n')
+            self.assertIn("more sources", issues.start("a", "1.0"))
 
 
 class Api(unittest.TestCase):

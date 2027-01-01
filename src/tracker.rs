@@ -223,6 +223,32 @@ impl List {
         Ok(project)
     }
 
+    /// The projects of this name: those on the list, the one in [`graphs`] and the one in `here`. Each
+    /// is given once, by its full path.
+    ///
+    /// # Errors
+    /// When the list cannot be read.
+    pub fn named(&self, name: &str, here: &Path) -> Result<Vec<PathBuf>, String> {
+        let mut places = self.projects()?;
+        places.retain(|p| p.file_name().is_some_and(|n| n == name));
+        places.extend(graphs().map(|g| g.join(name)));
+        places.push(here.join(name));
+        let mut found = Vec::new();
+        for place in places {
+            // Another repository may have the same name, such as the code that a project is about.
+            if !place.join("sources.toml").is_file() || !git::is_repository(&place) {
+                continue;
+            }
+            let full = place
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", place.display()))?;
+            if !found.contains(&full) {
+                found.push(full);
+            }
+        }
+        Ok(found)
+    }
+
     /// Takes a project off the list. Its folder is not touched.
     ///
     /// # Errors
@@ -247,6 +273,12 @@ pub fn home() -> Option<PathBuf> {
         .find_map(std::env::var_os)
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
+}
+
+/// Where a project goes when it is given only a name.
+#[must_use]
+pub fn graphs() -> Option<PathBuf> {
+    home().map(|h| h.join("graphs"))
 }
 
 /// One project as a person sees it.

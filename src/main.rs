@@ -2,41 +2,41 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use leopold::commands::{self, New};
-use leopold::project;
 use leopold::tracker::List;
 use leopold::ui::Server;
 
 const USE: &str = "\
 Use: leopold <project> <version>               build the graph of a release
-     leopold new <folder> <code> [<docs>]      start a project from the addresses of its repositories
+     leopold new <project> <code> [<docs>]     start a project from the addresses of its repositories
      leopold publish <project> [<owner/name>]  send the project to its public repository
      leopold issues [<project>]                list the issues that ask for an update
      leopold update <project> [<version>]      build, publish and close the issues
      leopold ui                                open the page that keeps track of imports
 
-A project is a folder or an https:// address.
+A project is a name such as laravel, which works from any folder, or a path or an https:// address.
+A new project goes in ~/graphs, unless you give a path such as ./laravel.
 Options of new: --path, --tag, --docs-path, --branch";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["ui"] => show(),
-        ["new", folder, ref rest @ ..] if !folder.starts_with('-') => {
-            New::read(rest).and_then(|new| commands::new(folder, &new))
+        ["new", place, ref rest @ ..] if !place.starts_with('-') => {
+            New::read(rest).and_then(|new| commands::new(place, &new))
         }
-        ["publish", place] => project::open(place).and_then(|p| commands::publish(&p, None)),
+        ["publish", place] => commands::open(place).and_then(|p| commands::publish(&p, None)),
         ["publish", place, slug] => {
-            project::open(place).and_then(|p| commands::publish(&p, Some(slug)))
+            commands::open(place).and_then(|p| commands::publish(&p, Some(slug)))
         }
         ["issues"] => commands::issues(None),
-        ["issues", place] => project::open(place).and_then(|p| commands::issues(Some(&p))),
-        ["update", place] => project::open(place).and_then(|p| commands::update(&p, None)),
+        ["issues", place] => commands::open(place).and_then(|p| commands::issues(Some(&p))),
+        ["update", place] => commands::open(place).and_then(|p| commands::update(&p, None)),
         ["update", place, version] => {
-            project::open(place).and_then(|p| commands::update(&p, Some(version)))
+            commands::open(place).and_then(|p| commands::update(&p, Some(version)))
         }
         ["ui" | "new" | "publish" | "issues" | "update", ..] => return help(),
         [place, version] => {
-            project::open(place).and_then(|p| commands::import(&p, version).map(drop))
+            commands::open(place).and_then(|p| commands::import(&p, version).map(drop))
         }
         _ => return help(),
     };
