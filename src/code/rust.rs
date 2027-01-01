@@ -321,7 +321,12 @@ impl<'t> Reader<'t> {
             // `as _` brings in a trait without a name for it.
             if name.as_deref() != Some("_") {
                 let module = module.clone();
-                self.code.uses.push(Use { module, name, to });
+                self.code.uses.push(Use {
+                    module,
+                    name,
+                    to,
+                    shared: true,
+                });
             }
         }
     }

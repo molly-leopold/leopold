@@ -61,6 +61,7 @@ impl World {
     /// Names the items of every file, which come with the ID of each file. `unique` changes an ID that is taken.
     pub fn new(
         files: &[(&str, &Code)],
+        layout: &Layout,
         unique: &mut impl FnMut(String) -> String,
     ) -> (Self, Vec<Vec<Placed>>) {
         let mut world = Self::default();
@@ -68,13 +69,19 @@ impl World {
             let module = world.module(code.language, &code.module);
             world.spots[module].name.clone_from(&code.short);
             // A Go package has many files, so it is none of them.
-            if code.language.shares_imports() {
+            if code.language.has_file_modules() {
                 world.spots[module].files.push((*id).to_owned());
-                for found in &code.uses {
+                for found in code.uses.iter().filter(|u| u.shared) {
                     let module = world.module(code.language, &found.module);
                     let found = (found.name.clone(), found.to.clone());
                     world.spots[module].uses.push(found);
                 }
+            }
+        }
+        for (language, way) in layout.ways() {
+            if world.holds(language) {
+                let module = world.module(language, &way.module);
+                world.spots[module].uses.push((way.name, way.to));
             }
         }
         let mut placed: Vec<Vec<Option<(Placed, usize)>>> = files
@@ -192,11 +199,7 @@ impl World {
 
     fn full_name(&self, language: Language, holder: usize, name: &str) -> String {
         if let Some(id) = &self.spots[holder].id {
-            // The sign is the joint.
-            if name.starts_with('.') {
-                return format!("{id}{name}");
-            }
-            return language.write(&[id.clone(), name.to_owned()]);
+            return language.write_member(id, name);
         }
         let mut path = vec![name.to_owned()];
         let mut spot = holder;
@@ -333,7 +336,9 @@ impl World {
             .or(named.first())
             .copied()
             .or_else(|| {
-                let all = uses.iter().filter(|(new, _)| new.is_none());
+                // `export *` leaves out the default. The name of a package, which is no file, does not.
+                let kept = name != "default" || self.spots[spot].files.is_empty();
+                let all = uses.iter().filter(|(new, _)| new.is_none() && kept);
                 all.map(|(_, to)| [&to[..], &[name.to_owned()]].concat())
                     .find_map(|to| follow(&to))
             });
@@ -448,7 +453,16 @@ impl World {
             let import = own.uses.iter().find(|u| u.name.as_deref() == Some(first));
             if let Some(import) = import {
                 let full = [&import.to[..], &path(&words[1..])].concat();
-                if let Some((spot, used)) = self.last_item(language, &full) {
+                // A module may also be used as what it exports by default.
+                let default = || {
+                    if language != Language::JavaScript {
+                        return None;
+                    }
+                    let whole = [&import.to[..], &["default".to_owned()]].concat();
+                    let found = self.last_item(language, &whole)?;
+                    (found.1 == whole.len()).then_some((found.0, import.to.len()))
+                };
+                if let Some((spot, used)) = self.last_item(language, &full).or_else(default) {
                     // The import alone may lead to an item, and the rest to one of its members.
                     let used = (used + 1).saturating_sub(import.to.len()).max(1);
                     found.push(self.surely(spot, &words, used));
@@ -626,7 +640,7 @@ mod tests {
         let codes =
             files.map(|(path, text)| (path, read(Language::Go, "r", path, text, &layout).unwrap()));
         let codes: Vec<(&str, &Code)> = codes.iter().map(|(id, code)| (*id, code)).collect();
-        World::new(&codes, &mut |id| id)
+        World::new(&codes, &layout, &mut |id| id)
     }
 
     fn named(code: &str, inline: bool) -> Vec<(bool, String, String)> {
@@ -700,7 +714,7 @@ mod tests {
             )
         });
         let codes: Vec<(&str, &Code)> = codes.iter().map(|(id, code)| (*id, code)).collect();
-        let (world, placed) = World::new(&codes, &mut |id| id);
+        let (world, placed) = World::new(&codes, &layout, &mut |id| id);
         let ids: Vec<&str> = placed[3].iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,

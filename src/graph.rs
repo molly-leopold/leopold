@@ -241,7 +241,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
             Parsed::Page(markdown::read(text))
         } else if is_php(&file.path) {
             Parsed::Php(php::read(text)?)
-        } else if let Some(language) = Language::of_file(&file.path) {
+        } else if let Some(language) = Language::of_file(&file.path).filter(|l| l.reads(text)) {
             Parsed::Code(code::read(language, &file.repo, &file.path, text, &layout)?)
         } else if let Some(template) = template::read(&file.path, text) {
             Parsed::Template(template)
@@ -276,7 +276,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
         });
     }
 
-    let world = place_items(&mut read);
+    let world = place_items(&mut read, &layout);
     for file in &read {
         for item in &file.items {
             nodes.add(&Node {
@@ -546,7 +546,7 @@ fn identify(files: &[File]) -> Vec<(String, &File)> {
 
 /// Gives every type, member and section its ID. When a name is declared again, as PHP allows inside
 /// conditions, the later ones get `~2`, `~3` and so on.
-fn place_items(read: &mut [Read]) -> World {
+fn place_items(read: &mut [Read], layout: &Layout) -> World {
     let mut used: HashMap<String, usize> = HashMap::new();
     let mut unique = |id: String| {
         let count = used.entry(id.clone()).or_default();
@@ -623,7 +623,7 @@ fn place_items(read: &mut [Read]) -> World {
             _ => None,
         })
         .collect();
-    let (world, placed) = World::new(&codes, &mut unique);
+    let (world, placed) = World::new(&codes, layout, &mut unique);
     let coded = read
         .iter_mut()
         .filter(|f| matches!(f.parsed, Parsed::Code(_)));

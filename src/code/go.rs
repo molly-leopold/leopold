@@ -276,6 +276,7 @@ impl<'t> Reader<'t> {
             module: self.code.module.clone(),
             name: (name != ".").then(|| name.to_owned()),
             to: vec![to],
+            shared: false,
         });
     }
 
