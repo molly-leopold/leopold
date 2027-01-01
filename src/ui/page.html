@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Leopold imports</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+<nav aria-label="Projects">
+<p class="brand">Leopold</p>
+<div id="projects"></div>
+<button type="button" id="open-add">Add a project</button>
+<p class="private">Folder paths are shown only here, on your machine. They are never committed.</p>
+</nav>
+<main>
+<header>
+<div><h1 id="heading">Imports</h1><p id="summary">Reading your projects…</p></div>
+<button type="button" id="open-import" class="main">Import a release</button>
+</header>
+<div id="message" role="status"></div>
+<div class="work">
+<section aria-label="Imports" id="list">
+<div id="tools">
+<label for="find" class="unseen">Find a release or commit</label>
+<input id="find" type="search" placeholder="Find a release or commit" autocomplete="off">
+<div role="group" aria-label="Show" id="filters"></div>
+</div>
+<div class="wide" id="table"></div>
+<div id="empty"></div>
+<div id="manage"></div>
+</section>
+<aside id="panel" hidden></aside>
+</div>
+</main>
+</body>
+</html>

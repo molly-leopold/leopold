@@ -1,0 +1,325 @@
+//! Runs the program against real git repositories on this machine and a stand-in for GitHub's `gh`.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+mod lab;
+
+use lab::{commit, git, lab, Lab};
+
+/// Notes each call and what it was sent, and answers from files beside it.
+const GH: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$3 $4 $5" >> "$here/calls"
+case "$*" in *--input*) cat >> "$here/calls"; echo >> "$here/calls";; esac
+case "$4" in
+  user) echo '{"login":"chosen"}';;
+  user/repos) if [ -e "$here/taken" ]; then echo 'name already exists' >&2; exit 1; fi; echo '{}';;
+  repos/*/git/trees/HEAD*) cat "$here/watched";;
+  repos/*/git/blobs/*) cat "$here/sources";;
+  repos/*/git/trees) echo "{\"sha\":\"$(cat "$here/tree")\"}";;
+  repos/*/git/commits) echo '{"sha":"made"}';;
+  repos/*/commits/main) echo '{"sha":"tip","commit":{"tree":{"sha":"before"}}}';;
+  *issues\?*) cat "$here/issues";;
+  *) echo '{"default_branch":"main"}';;
+esac
+"#;
+const ADDRESS: &str = "https://github.com/chosen/project";
+
+struct Desk {
+    lab: Lab,
+    project: PathBuf,
+}
+
+/// The project of [`lab`], where the public address of its graphs leads to a repository on this machine.
+fn desk(name: &str) -> Desk {
+    let (lab, ..) = lab(name);
+    let project = lab.0.join("project");
+    for folder in ["bin", "public"] {
+        fs::create_dir(lab.0.join(folder)).unwrap();
+    }
+    git(&lab.0.join("public"), 0, &["init", "-q", "--bare"]);
+    let gh = lab.0.join("bin/gh");
+    fs::write(&gh, GH).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(lab.0.join("bin/issues"), "[]").unwrap();
+    fs::write(lab.0.join("bin/tree"), "after").unwrap();
+    fs::write(lab.0.join("bin/watched"), "{\"tree\":[]}").unwrap();
+    let code = lab.0.join("code");
+    fs::create_dir(code.join("src")).unwrap();
+    fs::write(code.join("src/a.php"), "<?php\nclass A {}\n").unwrap();
+    git(&code, 20, &["add", "--all"]);
+    commit(&code, 20);
+    git(&code, 20, &["tag", "-f", "v1.2.0"]);
+    let public = format!("url.{}.insteadOf", lab.0.join("public").display());
+    for (key, value) in [
+        ("user.name", "Chosen"),
+        ("user.email", "chosen@example.com"),
+        (&public, ADDRESS),
+    ] {
+        git(&project, 0, &["config", key, value]);
+    }
+    Desk { lab, project }
+}
+
+impl Desk {
+    fn leopold(&self, args: &[&str]) -> Result<String, String> {
+        let path = std::env::var("PATH").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_leopold"))
+            .args(args)
+            .current_dir(&self.lab.0)
+            .env(
+                "PATH",
+                format!("{}:{path}", self.lab.0.join("bin").display()),
+            )
+            .env("LEOPOLD_HOME", self.lab.0.join("home"))
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        if output.status.success() {
+            Ok(text(output.stdout))
+        } else {
+            Err(text(output.stderr))
+        }
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.lab.0.join("bin/calls")).unwrap_or_default()
+    }
+
+    fn issue(&self, source: &str, version: &str, change: &str) {
+        let body = format!(
+            "<!-- leopold: {{\"repo\":\"https://leopold.invalid/{source}\",\"version\":\"{version}\",\"change\":\"{change}\"}} -->"
+        );
+        let list = serde_json::json!([{ "number": 7, "body": body }]);
+        fs::write(self.lab.0.join("bin/issues"), list.to_string()).unwrap();
+    }
+
+    fn published(&self) -> String {
+        git(
+            &self.lab.0.join("public"),
+            0,
+            &["for-each-ref", "--format=%(objectname)"],
+        )
+    }
+}
+
+fn head(folder: &Path) -> String {
+    git(folder, 0, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_new_project_is_a_repository_with_its_sources() {
+    let desk = desk("new");
+    let code = "https://leopold.invalid/code";
+    desk.leopold(&["new", "fresh", code, "https://leopold.invalid/docs"])
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(desk.lab.0.join("fresh/sources.toml")).unwrap(),
+        lab::SOURCES
+    );
+    let again = desk.leopold(&["new", "fresh", code]).unwrap_err();
+    assert!(again.contains("exists already"), "{again}");
+    assert!(desk.leopold(&["new", "other", "/home/me/code"]).is_err());
+    assert!(!desk.lab.0.join("other").exists());
+}
+
+#[test]
+fn publishing_makes_the_repository_once() {
+    let desk = desk("publish");
+    let early = desk
+        .leopold(&["publish", "project", "chosen/project"])
+        .unwrap_err();
+    assert!(early.contains("Build a version first"), "{early}");
+    desk.leopold(&["project", "1.2.0"]).unwrap();
+    assert_eq!(desk.calls(), "");
+
+    desk.leopold(&["publish", "project", "chosen/project"])
+        .unwrap();
+    let calls = desk.calls();
+    for part in [
+        "POST user/repos",
+        "\"private\":false",
+        "watch/tracked/project/releases.toml",
+        "PATCH repos/molly-leopold/leopold/git/refs/heads/main",
+    ] {
+        assert!(calls.contains(part), "{part} is not in {calls}");
+    }
+    assert_eq!(desk.published(), head(&desk.project));
+    fs::remove_file(desk.lab.0.join("bin/calls")).unwrap();
+    fs::write(desk.lab.0.join("bin/tree"), "before").unwrap();
+    desk.leopold(&["publish", "project"]).unwrap();
+    assert!(desk
+        .leopold(&["publish", "project", "chosen/other"])
+        .is_err());
+    let calls = desk.calls();
+    assert!(
+        !calls.contains("user/repos") && !calls.contains("PATCH"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn a_repository_is_named_after_its_folder_under_the_chosen_owner() {
+    for (chosen, owner) in [(None, "molly-leopold"), (Some("graphs"), "graphs")] {
+        let desk = desk(&format!("owner-{owner}"));
+        desk.leopold(&["project", "1.2.0"]).unwrap();
+        let public = format!("url.{}.insteadOf", desk.lab.0.join("public").display());
+        let address = format!("https://github.com/{owner}/project");
+        git(&desk.project, 0, &["config", &public, &address]);
+        if let Some(chosen) = chosen {
+            git(&desk.project, 0, &["config", "leopold.owner", chosen]);
+        }
+        desk.leopold(&["publish", "project"]).unwrap();
+        let made = format!("POST orgs/{owner}/repos");
+        assert!(desk.calls().contains(&made));
+        assert_eq!(desk.published(), head(&desk.project));
+    }
+}
+
+#[test]
+fn a_project_watched_under_another_name_keeps_that_name() {
+    let desk = desk("watched");
+    let bin = desk.lab.0.join("bin");
+    let tree = "{\"tree\":[{\"path\":\"watch/tracked/older/sources.toml\",\"sha\":\"a1\"}]}";
+    fs::write(bin.join("watched"), tree).unwrap();
+    fs::write(bin.join("sources"), lab::SOURCES).unwrap();
+    git(&desk.project, 0, &["remote", "add", "origin", ADDRESS]);
+    desk.leopold(&["update", "project", "1.2.0"]).unwrap();
+    let calls = desk.calls();
+    assert!(
+        calls.contains("watch/tracked/older/releases.toml"),
+        "{calls}"
+    );
+    assert!(!calls.contains("watch/tracked/project"), "{calls}");
+
+    let other = lab::SOURCES.replace("invalid/code", "invalid/other");
+    fs::write(bin.join("sources"), other).unwrap();
+    fs::write(bin.join("watched"), tree.replace("older", "project")).unwrap();
+    let error = desk.leopold(&["publish", "project"]).unwrap_err();
+    assert!(error.contains("another project named project"), "{error}");
+}
+
+#[test]
+fn a_release_that_is_gone_is_left_to_the_person() {
+    let desk = desk("gone");
+    git(&desk.project, 0, &["remote", "add", "origin", ADDRESS]);
+    desk.issue("code", "1.1.0", "removed");
+    assert!(desk.leopold(&["issues"]).unwrap().contains("removed"));
+    let said = desk.leopold(&["update", "project"]).unwrap();
+    assert!(said.contains("nothing to build"), "{said}");
+    assert!(!desk.calls().contains("PATCH"));
+}
+
+#[test]
+fn a_taken_name_leaves_the_project_unpublished() {
+    let desk = desk("taken");
+    desk.leopold(&["project", "1.2.0"]).unwrap();
+    fs::write(desk.lab.0.join("bin/taken"), "").unwrap();
+    let error = desk
+        .leopold(&["publish", "project", "chosen/project"])
+        .unwrap_err();
+    assert!(error.contains("already exists"), "{error}");
+    fs::remove_file(desk.lab.0.join("bin/taken")).unwrap();
+    desk.leopold(&["publish", "project", "chosen/project"])
+        .unwrap();
+}
+
+#[test]
+fn an_update_builds_publishes_and_closes_the_issue() {
+    let desk = desk("update");
+    desk.issue("code", "1.2.0", "new");
+    assert!(desk
+        .leopold(&["issues"])
+        .unwrap()
+        .contains("#7     new      1.2.0"));
+    assert!(desk.leopold(&["issues", "project"]).unwrap().contains("#7"));
+    let early = desk.leopold(&["update", "project"]).unwrap_err();
+    assert!(early.contains("leopold publish first"), "{early}");
+
+    git(&desk.project, 0, &["remote", "add", "origin", ADDRESS]);
+    desk.leopold(&["update", "project"]).unwrap();
+    let head = head(&desk.project);
+    assert_eq!(desk.published(), head);
+    let calls = desk.calls();
+    assert!(
+        calls.contains("POST repos/molly-leopold/leopold/issues/7/comments"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains(&format!("{ADDRESS}/tree/{head}/1.2.0")),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("PATCH repos/molly-leopold/leopold/issues/7"),
+        "{calls}"
+    );
+    assert!(!calls.contains(desk.lab.0.to_str().unwrap()), "{calls}");
+}
+
+#[test]
+fn an_issue_for_another_project_is_left_alone() {
+    let desk = desk("another");
+    git(&desk.project, 0, &["remote", "add", "origin", ADDRESS]);
+    git(
+        &desk.project,
+        0,
+        &["config", "leopold.issues", "chosen/tracker"],
+    );
+    desk.issue("something-else", "1.2.0", "new");
+    let said = desk.leopold(&["update", "project"]).unwrap();
+    assert!(said.contains("No open issue"), "{said}");
+    desk.leopold(&["update", "project", "1.2.0"]).unwrap();
+    let calls = desk.calls();
+    assert!(calls.contains("repos/chosen/tracker/issues?"), "{calls}");
+    assert!(
+        !calls.contains("PATCH repos/chosen/tracker/issues"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn a_moved_release_keeps_its_issue_open_until_the_record_is_changed() {
+    let desk = desk("moves");
+    git(&desk.project, 0, &["remote", "add", "origin", ADDRESS]);
+    desk.leopold(&["project", "1.2.0"]).unwrap();
+    let code = desk.lab.0.join("code");
+    commit(&code, 50);
+    git(&code, 50, &["tag", "-f", "v1.2.0"]);
+    desk.issue("code", "1.2.0", "moved");
+    let said = desk.leopold(&["update", "project"]).unwrap();
+    assert!(said.contains("left open #7"), "{said}");
+    assert!(!desk.calls().contains("issues/7"));
+
+    fs::write(desk.project.join("releases.toml"), "").unwrap();
+    let said = desk.leopold(&["update", "project"]).unwrap();
+    assert!(said.contains("closed    #7"), "{said}");
+}
+
+#[test]
+fn a_failed_version_closes_nothing() {
+    let desk = desk("failed");
+    git(&desk.project, 0, &["remote", "add", "origin", ADDRESS]);
+    desk.issue("code", "9.9.9", "new");
+    let error = desk.leopold(&["update", "project"]).unwrap_err();
+    assert!(error.contains("no release tagged v9.9.9"), "{error}");
+    assert!(!desk.calls().contains("PATCH"));
+}
+
+#[test]
+fn a_project_of_only_books_is_published_and_not_watched() {
+    let desk = desk("books");
+    desk.leopold(&["project", "1.2.0"]).unwrap();
+    let book = "[[source]]\nfile = \"isbn:9781484200773\"\n";
+    fs::write(desk.project.join("sources.toml"), book).unwrap();
+    git(&desk.project, 0, &["commit", "-qam", "Only a book"]);
+    let text = desk
+        .leopold(&["publish", "project", "chosen/project"])
+        .unwrap();
+    assert!(text.contains("not watched"), "{text}");
+    assert!(!desk.calls().contains("watch/tracked"));
+}

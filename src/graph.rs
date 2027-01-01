@@ -1,0 +1,816 @@
+//! Turns the files of a release into the rows of its graph. The same files give the same rows, in
+//! whatever order they arrive.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde::Serialize;
+
+use crate::markdown::{self, Code, Page};
+use crate::pdf::{self, Pdf};
+use crate::php::{self, Php};
+use crate::text::{self, At, Token};
+
+/// One file of a source, as it was read.
+#[derive(Debug)]
+pub struct File {
+    /// The public address of its source.
+    pub repo: String,
+    /// Its path in the folder that the source names, or the name of a book.
+    pub path: String,
+    pub content: Content,
+}
+
+#[derive(Debug)]
+pub enum Content {
+    Bytes(Vec<u8>),
+    /// A book that is a source itself. When it cannot be read, there is no graph.
+    Book(Vec<u8>),
+    /// Something with no content of its own, such as a link to another file, and what it is.
+    Other(&'static str),
+}
+
+/// The names of the files that hold a graph, in the order [`build`] gives their text.
+pub const FILES: [&str; 5] = [
+    "nodes.jsonl",
+    "edges.jsonl",
+    "gaps.jsonl",
+    "chunks.jsonl",
+    "tokens.jsonl",
+];
+
+#[derive(Serialize)]
+struct Node<'a> {
+    id: &'a str,
+    kind: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<At>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct Edge<'a> {
+    from: &'a str,
+    kind: &'a str,
+    to: &'a str,
+    at: At,
+}
+
+/// The edge from a page of a book to a section. It has no place when the page has no text.
+#[derive(Serialize)]
+struct Contains<'a> {
+    from: &'a str,
+    kind: &'a str,
+    to: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<At>,
+}
+
+#[derive(Serialize)]
+struct Gap<'a> {
+    file: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<At>,
+    reason: &'a str,
+}
+
+#[derive(Serialize)]
+struct Chunk<'a> {
+    of: &'a str,
+    at: At,
+    tokens: usize,
+}
+
+#[derive(Serialize)]
+struct Count<'a> {
+    token: &'a str,
+    count: usize,
+}
+
+/// The rows of one file, in byte order with no repeats.
+#[derive(Default)]
+struct Rows(Vec<String>);
+
+impl Rows {
+    fn add(&mut self, row: &impl Serialize) -> Result<(), String> {
+        self.0
+            .push(serde_json::to_string(row).map_err(|e| format!("A row cannot be written: {e}"))?);
+        Ok(())
+    }
+
+    fn text(mut self) -> String {
+        self.0.sort_unstable();
+        self.0.dedup();
+        self.0.iter().flat_map(|row| [row, "\n"]).collect()
+    }
+}
+
+/// An item that has a place in a file.
+struct Item {
+    id: String,
+    kind: &'static str,
+    at: At,
+    /// The item that contains it, by its number in the file.
+    parent: Option<usize>,
+}
+
+enum Parsed {
+    Php(Php),
+    Page(Page),
+    /// One page of a PDF.
+    Printed,
+    Plain,
+}
+
+struct Read<'a> {
+    repo: &'a str,
+    path: &'a str,
+    text: &'a str,
+    tokens: Vec<Token>,
+    parsed: Parsed,
+    /// The file itself, then everything in it.
+    items: Vec<Item>,
+}
+
+impl Read<'_> {
+    /// The smallest item that holds a place. Of two with the same place, it is the inner one, which
+    /// comes later.
+    fn holder(&self, at: At) -> &str {
+        let holder = self
+            .items
+            .iter()
+            .rev()
+            .filter(|i| i.at[0] <= at[0] && at[1] <= i.at[1])
+            .min_by_key(|i| i.at[1] - i.at[0]);
+        &holder.unwrap_or(&self.items[0]).id
+    }
+}
+
+/// Builds the text of each of the [`FILES`].
+///
+/// # Errors
+/// When a parser cannot start, or a book cannot be read.
+pub fn build(files: &[File]) -> Result<[String; 5], String> {
+    let mut nodes = Rows::default();
+    let mut edges = Rows::default();
+    let mut gaps = Rows::default();
+    let named = identify(files);
+    let mut books = Vec::new();
+    for (id, file) in &named {
+        books.push(book(id, file, &mut nodes, &mut edges, &mut gaps)?);
+    }
+    let mut read = Vec::new();
+    for ((id, file), book) in named.into_iter().zip(&books) {
+        if let Some(pages) = book {
+            read.extend(pages.iter().map(|(id, text)| Read {
+                repo: &file.repo,
+                path: &file.path,
+                text,
+                tokens: text::tokens(text),
+                parsed: Parsed::Printed,
+                items: vec![Item {
+                    id: id.clone(),
+                    kind: "page",
+                    at: [0, text.len()],
+                    parent: None,
+                }],
+            }));
+            continue;
+        }
+        let kind = if is_page(&file.path) { "page" } else { "file" };
+        let bytes = match &file.content {
+            Content::Bytes(bytes) | Content::Book(bytes) => bytes,
+            Content::Other(reason) => {
+                nodes.add(&Node {
+                    id: &id,
+                    kind,
+                    at: None,
+                    text: None,
+                })?;
+                gaps.add(&Gap {
+                    file: &id,
+                    at: None,
+                    reason,
+                })?;
+                continue;
+            }
+        };
+        let at = [0, bytes.len()];
+        let text = std::str::from_utf8(bytes)
+            .ok()
+            .filter(|t| !t.contains('\0'));
+        if text.is_none() {
+            gaps.add(&Gap {
+                file: &id,
+                at: Some(at),
+                reason: "not text",
+            })?;
+        }
+        let Some(text) = text.filter(|t| !t.is_empty()) else {
+            let at = (!bytes.is_empty()).then_some(at);
+            nodes.add(&Node {
+                id: &id,
+                kind,
+                at,
+                text: None,
+            })?;
+            continue;
+        };
+        let parsed = if kind == "page" {
+            Parsed::Page(markdown::read(text))
+        } else if is_php(&file.path) {
+            Parsed::Php(php::read(text)?)
+        } else {
+            Parsed::Plain
+        };
+        if let Parsed::Php(php) = &parsed {
+            for at in &php.gaps {
+                gaps.add(&Gap {
+                    file: &id,
+                    at: Some(*at),
+                    reason: "syntax",
+                })?;
+            }
+        }
+        read.push(Read {
+            repo: &file.repo,
+            path: &file.path,
+            text,
+            tokens: text::tokens(text),
+            parsed,
+            items: vec![Item {
+                id,
+                kind,
+                at,
+                parent: None,
+            }],
+        });
+    }
+
+    place_items(&mut read);
+    for file in &read {
+        for item in &file.items {
+            nodes.add(&Node {
+                id: &item.id,
+                kind: item.kind,
+                at: Some(item.at),
+                text: None,
+            })?;
+            if let Some(parent) = item.parent {
+                let from = &file.items[parent].id;
+                edges.add(&Edge {
+                    from,
+                    kind: "contains",
+                    to: &item.id,
+                    at: item.at,
+                })?;
+            }
+        }
+    }
+    code_edges(&read, &mut edges)?;
+    page_edges(&read, &mut edges)?;
+    printed_edges(&read, &mut edges)?;
+    let [chunks, tokens] = passages(&read, &mut nodes, &mut edges)?;
+    Ok([nodes, edges, gaps, chunks, tokens].map(Rows::text))
+}
+
+/// Reads a PDF and adds its file, its sections and the pages that have no text. Gives the ID and the
+/// text of every other page, or nothing when the file is not a PDF.
+fn book(
+    id: &str,
+    file: &File,
+    nodes: &mut Rows,
+    edges: &mut Rows,
+    gaps: &mut Rows,
+) -> Result<Option<Vec<(String, String)>>, String> {
+    let bytes = match &file.content {
+        Content::Book(bytes) => bytes,
+        Content::Bytes(bytes) if pdf::is_pdf(bytes) => bytes,
+        _ => return Ok(None),
+    };
+    let whole = Some([0, bytes.len()]);
+    let mut gap = |file: &str, at, reason| gaps.add(&Gap { file, at, reason });
+    let found = match pdf::read(bytes) {
+        Ok(found) => found,
+        Err(why) if matches!(file.content, Content::Book(_)) => {
+            return Err(format!("{} cannot be read: {why}.", file.repo));
+        }
+        Err(why) => {
+            gap(id, whole, why)?;
+            Pdf::default()
+        }
+    };
+    nodes.add(&Node {
+        id,
+        kind: "file",
+        at: whole,
+        text: None,
+    })?;
+    if found.lost {
+        gap(id, None, "outline entry without a page")?;
+    }
+    let name = |page: usize| format!("{id}#page={}", page + 1);
+    for section in &found.sections {
+        let to = format!("{id}#{}", section.name);
+        let text = &found.pages[section.page].text;
+        let at = section.at.or((!text.is_empty()).then_some([0, text.len()]));
+        nodes.add(&Node {
+            id: &to,
+            kind: "section",
+            at,
+            text: None,
+        })?;
+        edges.add(&Contains {
+            from: &name(section.page),
+            kind: "contains",
+            to: &to,
+            at,
+        })?;
+    }
+    // A scan is one gap, not one for each of its pages.
+    let scan = !found.pages.is_empty() && found.pages.iter().all(|p| p.text.is_empty());
+    if scan {
+        gap(id, whole, pdf::NO_TEXT)?;
+    }
+    let mut pages = Vec::new();
+    for (number, page) in found.pages.into_iter().enumerate() {
+        let id = name(number);
+        if let Some(why) = page.gap.filter(|why| !(scan && *why == pdf::NO_TEXT)) {
+            gap(&id, None, why)?;
+        }
+        if page.text.is_empty() {
+            nodes.add(&Node {
+                id: &id,
+                kind: "page",
+                at: None,
+                text: None,
+            })?;
+        } else {
+            pages.push((id, page.text));
+        }
+    }
+    Ok(Some(pages))
+}
+
+fn has_end(path: &str, ends: &[&str]) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, end)| ends.iter().any(|e| end.eq_ignore_ascii_case(e)))
+}
+
+fn is_page(path: &str) -> bool {
+    has_end(path, &["md", "markdown"])
+}
+
+/// A Blade template ends in `.php` but is not written in PHP.
+fn is_php(path: &str) -> bool {
+    has_end(path, &["php"]) && !path.ends_with(".blade.php")
+}
+
+/// Names each file by its path, in byte order. A path that several sources have is named with the
+/// address of its source in front.
+fn identify(files: &[File]) -> Vec<(String, &File)> {
+    let mut sources: HashMap<&str, usize> = HashMap::new();
+    for file in files {
+        *sources.entry(&file.path).or_default() += 1;
+    }
+    let mut named: Vec<(String, &File)> = files
+        .iter()
+        .map(|file| {
+            let shared = sources[file.path.as_str()] > 1;
+            let id = if shared {
+                let address = file.repo.trim_start_matches("https://");
+                format!("{address}:{}", file.path)
+            } else {
+                file.path.clone()
+            };
+            (id, file)
+        })
+        .collect();
+    named.sort_by(|a, b| a.0.cmp(&b.0));
+    named
+}
+
+/// Gives every type, member and section its ID. When a name is declared again, as PHP allows inside
+/// conditions, the later ones get `~2`, `~3` and so on.
+fn place_items(read: &mut [Read]) {
+    let mut used: HashMap<String, usize> = HashMap::new();
+    let mut unique = |id: String| {
+        let count = used.entry(id.clone()).or_default();
+        *count += 1;
+        if *count == 1 {
+            id
+        } else {
+            format!("{id}~{count}")
+        }
+    };
+    for file in read {
+        match &file.parsed {
+            Parsed::Php(php) => {
+                for found in &php.types {
+                    let id = unique(found.name.clone());
+                    let number = file.items.len();
+                    let parent = Some(number);
+                    for member in &found.members {
+                        let id = unique(format!("{id}::{}", member.name));
+                        file.items.push(Item {
+                            id,
+                            kind: member.kind,
+                            at: member.at,
+                            parent,
+                        });
+                    }
+                    let item = Item {
+                        id,
+                        kind: found.kind,
+                        at: found.at,
+                        parent: Some(0),
+                    };
+                    file.items.insert(number, item);
+                }
+                for (name, at) in &php.functions {
+                    let id = unique(name.clone());
+                    file.items.push(Item {
+                        id,
+                        kind: "function",
+                        at: *at,
+                        parent: Some(0),
+                    });
+                }
+            }
+            Parsed::Page(page) => {
+                for section in &page.sections {
+                    let id = format!("{}#{}", file.items[0].id, section.name);
+                    let parent = Some(section.parent.map_or(0, |p| p + 1));
+                    file.items.push(Item {
+                        id,
+                        kind: "section",
+                        at: section.at,
+                        parent,
+                    });
+                }
+            }
+            Parsed::Printed | Parsed::Plain => {}
+        }
+    }
+}
+
+fn code_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
+    for file in read {
+        let Parsed::Php(php) = &file.parsed else {
+            continue;
+        };
+        for (to, at) in &php.imports {
+            edges.add(&Edge {
+                from: &file.items[0].id,
+                kind: "imports",
+                to,
+                at: *at,
+            })?;
+        }
+        // The types come first, in the order they were read, and the functions after them.
+        let types = file.items.iter().filter(|i| i.parent == Some(0));
+        for (item, found) in types.zip(&php.types) {
+            for (kind, to, at) in &found.links {
+                edges.add(&Edge {
+                    from: &item.id,
+                    kind,
+                    to,
+                    at: *at,
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every type, member and function of the code, found by full or short name.
+#[derive(Default)]
+struct Index<'a> {
+    ids: HashSet<&'a str>,
+    short: HashMap<&'a str, Vec<&'a str>>,
+    functions: HashMap<&'a str, Vec<&'a str>>,
+    /// Methods, and properties with their `$`, by their name alone.
+    members: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> Index<'a> {
+    fn new(read: &'a [Read]) -> Self {
+        let mut index = Index::default();
+        for file in read {
+            if !matches!(file.parsed, Parsed::Php(_)) {
+                continue;
+            }
+            for item in file.items.iter().skip(1).filter(|i| !i.id.contains('~')) {
+                index.ids.insert(&item.id);
+                if let Some((_, name)) = item.id.split_once("::") {
+                    if matches!(item.kind, "method" | "property") {
+                        index.members.entry(name).or_default().push(&item.id);
+                    }
+                } else {
+                    let name = item.id.rsplit('\\').next().unwrap_or_default();
+                    let names = if item.kind == "function" {
+                        &mut index.functions
+                    } else {
+                        &mut index.short
+                    };
+                    names.entry(name).or_default().push(&item.id);
+                }
+            }
+        }
+        index
+    }
+
+    fn function(&self, full: &str) -> Option<&'a str> {
+        let name = full.rsplit('\\').next().unwrap_or_default();
+        let found = self.functions.get(name)?;
+        found.iter().find(|id| **id == full).copied()
+    }
+
+    /// The member when the type itself has it, or else the type.
+    fn find(&self, full: &str, member: Option<&str>) -> Option<&'a str> {
+        let exact = member.and_then(|m| self.ids.get(format!("{full}::{m}").as_str()));
+        exact.or_else(|| self.ids.get(full)).copied()
+    }
+}
+
+/// Links each full name to what it names, wherever it stands.
+fn full_names(file: &Read, index: &Index, edges: &mut Rows) -> Result<(), String> {
+    for token in file.tokens.iter().filter(|t| t.word) {
+        let word = &file.text[token.at[0]..token.at[1]];
+        if !word.contains('\\') {
+            continue;
+        }
+        let (member, end) = markdown::member(file.text, token.at[1]);
+        if let Some(to) = index.find(word, member) {
+            let at = [token.at[0], end];
+            edges.add(&Edge {
+                from: file.holder(at),
+                kind: "names",
+                to,
+                at,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Links the pages of books to the names on them. A short name stays uncertain, because a PDF does
+/// not say where code starts.
+fn printed_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
+    let index = Index::new(read);
+    for file in read {
+        if !matches!(file.parsed, Parsed::Printed) {
+            continue;
+        }
+        full_names(file, &index, edges)?;
+        let from = &file.items[0].id;
+        let (short, calls) = pdf::names(file.text);
+        for name in short {
+            for full in index.short.get(name.name).into_iter().flatten() {
+                if let Some(to) = index.find(full, name.member) {
+                    edges.add(&Edge {
+                        from,
+                        kind: "may_name",
+                        to,
+                        at: name.at,
+                    })?;
+                }
+            }
+        }
+        for call in calls {
+            for to in index.functions.get(call.name).into_iter().flatten() {
+                edges.add(&Edge {
+                    from,
+                    kind: "may_name",
+                    to,
+                    at: call.at,
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn page_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
+    let index = Index::new(read);
+    let paths: HashMap<(&str, &str), &Read> = read
+        .iter()
+        .filter(|f| !matches!(f.parsed, Parsed::Printed))
+        .map(|f| ((f.repo, f.path), f))
+        .collect();
+    for file in read {
+        let Parsed::Page(page) = &file.parsed else {
+            continue;
+        };
+        for (address, at) in &page.links {
+            if let Some(to) = target(file, address, &paths) {
+                edges.add(&Edge {
+                    from: file.holder(*at),
+                    kind: "links_to",
+                    to: &to,
+                    at: *at,
+                })?;
+            }
+        }
+        full_names(file, &index, edges)?;
+        // A short name counts only in code, because words such as "Queue" are also plain English.
+        for (code, place) in &page.code {
+            let names = markdown::names(file.text, *place);
+            for short in &names.short {
+                let from = file.holder(short.at);
+                if let Some(full) = names.imports.get(short.name) {
+                    if let Some(to) = index.find(full, short.member) {
+                        edges.add(&Edge {
+                            from,
+                            kind: "names",
+                            to,
+                            at: short.at,
+                        })?;
+                    }
+                    continue;
+                }
+                if names.declared.contains(short.name) {
+                    continue;
+                }
+                for full in index.short.get(short.name).into_iter().flatten() {
+                    if let Some(to) = index.find(full, short.member) {
+                        edges.add(&Edge {
+                            from,
+                            kind: "may_name",
+                            to,
+                            at: short.at,
+                        })?;
+                    }
+                }
+            }
+            let (lone, place) = lone_name(file.text, *place);
+            let lone = (*code == Code::Inline).then_some(lone);
+            if let Some(name) = lone {
+                let members = index.members.get(name).into_iter().flatten();
+                for to in members.chain(index.functions.get(name).into_iter().flatten()) {
+                    edges.add(&Edge {
+                        from: file.holder(place),
+                        kind: "may_name",
+                        to,
+                        at: place,
+                    })?;
+                }
+            }
+            // Alone in a sentence, `dispatch()` can also be a method, so it stays uncertain.
+            for call in names.calls.iter().filter(|c| lone != Some(c.name)) {
+                let from = file.holder(call.at);
+                let imported = names.functions.get(call.name).map(String::as_str);
+                // Without an import, PHP looks for the name among the global functions.
+                let full = imported.unwrap_or(call.name);
+                if let Some(to) = index.function(full) {
+                    edges.add(&Edge {
+                        from,
+                        kind: "names",
+                        to,
+                        at: call.at,
+                    })?;
+                } else if imported.is_none() {
+                    for to in index.functions.get(call.name).into_iter().flatten() {
+                        edges.add(&Edge {
+                            from,
+                            kind: "may_name",
+                            to,
+                            at: call.at,
+                        })?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The name of a member or function in code such as `dispatch`, `dispatch()` or `$tries`, when it is all there is.
+fn lone_name(text: &str, place: At) -> (&str, At) {
+    let code = &text[place[0]..place[1]];
+    let name = code.trim_matches(|c: char| c == '`' || c.is_whitespace());
+    let start = place[0] + code.find(name).unwrap_or_default();
+    let open = name.find('(').filter(|_| name.ends_with(')'));
+    let name = &name[..open.unwrap_or(name.len())];
+    (name, [start, start + name.len()])
+}
+
+/// What a link inside the documentation points to. A link to another site is not part of the graph.
+fn target(file: &Read, address: &str, paths: &HashMap<(&str, &str), &Read>) -> Option<String> {
+    let (path, anchor) = address.split_once('#').unwrap_or((address, ""));
+    let path = path.split('?').next().unwrap_or_default();
+    if address.starts_with("//") || path.contains(':') || (path.is_empty() && anchor.is_empty()) {
+        return None;
+    }
+    let page = if path.is_empty() {
+        file
+    } else {
+        // A website puts its pages under an address such as `/docs/{{version}}/`.
+        let full = match (path.split_once("{{version}}/"), path.strip_prefix('/')) {
+            (Some((_, rest)), _) | (None, Some(rest)) => join("", rest),
+            (None, None) => join(file.path.rsplit_once('/').map_or("", |(f, _)| f), path),
+        };
+        let found = [full.clone(), format!("{full}.md")]
+            .iter()
+            .find_map(|p| paths.get(&(file.repo, p.as_str())).copied());
+        match found {
+            Some(page) => page,
+            None if anchor.is_empty() => return Some(full),
+            None => return Some(format!("{full}#{anchor}")),
+        }
+    };
+    let id = &page.items[0].id;
+    if anchor.is_empty() {
+        return Some(id.clone());
+    }
+    let place = match &page.parsed {
+        Parsed::Page(found) => found.anchors.get(anchor),
+        _ => None,
+    };
+    Some(place.map_or_else(
+        || format!("{id}#{anchor}"),
+        |start| page.holder([*start, start + 1]).to_owned(),
+    ))
+}
+
+fn join(folder: &str, path: &str) -> String {
+    let mut parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// Writes the repeated passages, and gives the chunks and the word counts of what is left.
+fn passages(read: &[Read], nodes: &mut Rows, edges: &mut Rows) -> Result<[Rows; 2], String> {
+    let texts: Vec<(&str, &[Token])> = read.iter().map(|f| (f.text, &f.tokens[..])).collect();
+    let repeats = text::repeats(&texts);
+    // For each file, where its repeats start and end, and if they are counted there.
+    let mut cut: Vec<BTreeMap<usize, (usize, bool)>> = vec![BTreeMap::new(); read.len()];
+    for repeat in &repeats {
+        let (id, text) = (&repeat.id, Some(repeat.text.as_str()));
+        nodes.add(&Node {
+            id,
+            kind: "repeat",
+            at: None,
+            text,
+        })?;
+        for (i, (file, at)) in repeat.places.iter().enumerate() {
+            let from = read[*file].holder(*at);
+            edges.add(&Edge {
+                from,
+                kind: "repeats",
+                to: id,
+                at: *at,
+            })?;
+            cut[*file].insert(at[0], (at[1], i == 0));
+        }
+    }
+
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut chunks = Rows::default();
+    for (file, cut) in read.iter().zip(&cut) {
+        let mut order: Vec<&Item> = file.items.iter().collect();
+        order.sort_by_key(|i| (i.at[0], std::cmp::Reverse(i.at[1])));
+        let mut next = order.into_iter().peekable();
+        let mut open: Vec<&Item> = Vec::new();
+        let mut kept: Vec<(&str, Token)> = Vec::new();
+        for token in &file.tokens {
+            let start = token.at[0];
+            let repeat = cut.range(..=start).next_back().filter(|(_, r)| start < r.0);
+            if token.word && repeat.is_none_or(|(_, r)| r.1) {
+                *counts.entry(&file.text[start..token.at[1]]).or_default() += 1;
+            }
+            if repeat.is_some() {
+                continue;
+            }
+            while let Some(item) = next.next_if(|i| i.at[0] <= start) {
+                open.push(item);
+            }
+            open.retain(|i| start < i.at[1]);
+            let of = open.last().map_or(file.items[0].id.as_str(), |i| &i.id);
+            kept.push((of, *token));
+        }
+        for run in kept.chunk_by(|a, b| a.0 == b.0) {
+            let tokens: Vec<Token> = run.iter().map(|(_, t)| *t).collect();
+            for (at, tokens) in text::chunks(&tokens) {
+                chunks.add(&Chunk {
+                    of: run[0].0,
+                    at,
+                    tokens,
+                })?;
+            }
+        }
+    }
+    let mut tokens = Rows::default();
+    for (token, count) in counts {
+        tokens.add(&Count { token, count })?;
+    }
+    Ok([chunks, tokens])
+}

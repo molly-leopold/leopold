@@ -1,0 +1,18 @@
+[package]
+name = "leopold"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+description = "Leopold: versioned, deterministic source and documentation graphs for citing every call in generated code."
+repository = "https://github.com/molly-leopold/leopold"
+readme = "README.md"
+
+[dependencies]
+pdf_oxide = { version = "=0.3.83", default-features = false, features = ["legacy-crypto"] }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.158"
+sha2 = "0.11.3"
+toml = "0.8"
+tree-sitter = { version = "=0.27.3", default-features = false, features = ["std"] }
+tree-sitter-php = { version = "=0.26.0", default-features = false }

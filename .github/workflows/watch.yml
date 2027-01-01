@@ -1,0 +1,30 @@
+name: Watch tracked repositories
+
+on:
+  schedule:
+    - cron: "17 13 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["watch/**", ".github/workflows/watch.yml"]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency: watch
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python watch/issues.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Who is told. An organization cannot be assigned to an issue, only a person in it.
+          ASSIGN_TO: sifrious

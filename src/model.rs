@@ -1,0 +1,586 @@
+//! What a project records, and the rules that turn a version number into exact commits.
+
+use serde::Deserialize;
+
+/// One source of a project: a folder of a repository, or a book.
+#[derive(Debug)]
+pub struct Source {
+    /// Its public address. A book can have an ISBN instead, such as `isbn:9781484200773`.
+    pub repo: String,
+    /// The folder to read. A book has none.
+    pub path: String,
+    pub tag: Option<String>,
+    pub branch: Option<String>,
+    pub book: bool,
+}
+
+/// The exact content of one source in a version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    /// The address of the source, as `sources.toml` writes it.
+    pub repo: String,
+    /// The full commit ID, or the SHA-256 of a book.
+    pub commit: String,
+    pub book: bool,
+}
+
+/// `sources.toml`, which a person writes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sources {
+    #[serde(rename = "source", default)]
+    sources: Vec<SourceRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceRow {
+    repo: Option<String>,
+    path: Option<String>,
+    tag: Option<String>,
+    branch: Option<String>,
+    file: Option<String>,
+}
+
+/// `releases.toml`, which Leopold adds to and a person may correct.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Releases {
+    #[serde(rename = "release", default)]
+    releases: Vec<ReleaseRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseRow {
+    version: String,
+    repo: Option<String>,
+    commit: Option<String>,
+    file: Option<String>,
+    sha256: Option<String>,
+}
+
+/// How a source maps a version number to its content.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Rule<'a> {
+    Tag(&'a str),
+    Branch(&'a str),
+    /// A book, whose address may hold the version.
+    File,
+}
+
+impl Source {
+    /// # Errors
+    /// When a repository has both a tag and a branch, or neither.
+    pub fn rule(&self) -> Result<Rule<'_>, String> {
+        match (&self.tag, &self.branch) {
+            (None, None) if self.book => Ok(Rule::File),
+            (Some(tag), None) => Ok(Rule::Tag(tag)),
+            (None, Some(branch)) => Ok(Rule::Branch(branch)),
+            _ => Err(format!("{} needs either a tag or a branch.", self.repo)),
+        }
+    }
+}
+
+impl SourceRow {
+    /// Checks one source. No refusal repeats an address or a path that was not checked, because it may
+    /// be private.
+    fn check(self) -> Result<Source, String> {
+        let source = match (self.repo, self.path, self.file) {
+            (Some(repo), Some(path), None) => {
+                public_address("repo", &repo)?;
+                folder(&path)?;
+                Source {
+                    repo,
+                    path,
+                    tag: self.tag,
+                    branch: self.branch,
+                    book: false,
+                }
+            }
+            (None, None, Some(file)) if self.tag.is_none() && self.branch.is_none() => {
+                book_address(&file)?;
+                Source {
+                    repo: file,
+                    path: String::new(),
+                    tag: None,
+                    branch: None,
+                    book: true,
+                }
+            }
+            _ => return Err(
+                "a repository needs repo, path and either tag or branch. A book needs only file."
+                    .to_owned(),
+            ),
+        };
+        source.rule()?;
+        Ok(source)
+    }
+}
+
+/// Reads and checks `sources.toml`.
+///
+/// # Errors
+/// When the text is not valid, an address is not public, or a branch has no release tag to follow.
+pub fn sources(text: &str) -> Result<Vec<Source>, String> {
+    let rows = toml::from_str::<Sources>(text)
+        .map_err(|e| format!("sources.toml cannot be read: {}", e.message()))?
+        .sources;
+    let mut sources: Vec<Source> = Vec::new();
+    for (i, row) in rows.into_iter().enumerate() {
+        let source = row
+            .check()
+            .map_err(|why| format!("Source {} in sources.toml: {why}", i + 1))?;
+        if sources.iter().any(|earlier| earlier.repo == source.repo) {
+            return Err(format!("{} is listed twice in sources.toml.", source.repo));
+        }
+        sources.push(source);
+    }
+    let tagged = sources.iter().filter(|s| s.tag.is_some()).count();
+    let books = sources.iter().all(|s| s.book);
+    if sources.is_empty() || (tagged != 1 && !(tagged == 0 && books)) {
+        return Err(format!(
+            "sources.toml needs exactly one source with a tag, unless it lists only books. It has {tagged}."
+        ));
+    }
+    Ok(sources)
+}
+
+/// Reads and checks `releases.toml`.
+///
+/// # Errors
+/// When the text is not valid, or a commit or a SHA-256 is not a full one.
+pub fn releases(text: &str) -> Result<Vec<Release>, String> {
+    let rows = toml::from_str::<Releases>(text)
+        .map_err(|e| format!("releases.toml cannot be read: {}", e.message()))?
+        .releases;
+    rows.into_iter()
+        .map(|row| {
+            let version = row.version;
+            let (repo, commit, book) = match (row.repo, row.commit, row.file, row.sha256) {
+                (Some(repo), Some(commit), None, None) => (repo, commit, false),
+                (None, None, Some(file), Some(sha256)) => (file, sha256, true),
+                _ => {
+                    return Err(format!(
+                        "An entry of {version} in releases.toml needs repo and commit, or file and sha256."
+                    ))
+                }
+            };
+            if book && !(commit.len() == 64 && commit.bytes().all(|b| b.is_ascii_hexdigit())) {
+                return Err(format!(
+                    "The sha256 of {version} for {repo} in releases.toml is not a full one."
+                ));
+            }
+            if !book && !full_id(&commit) {
+                return Err(format!(
+                    "The commit of {version} for {repo} in releases.toml is not a full ID."
+                ));
+            }
+            Ok(Release {
+                version,
+                repo,
+                commit,
+                book,
+            })
+        })
+        .collect()
+}
+
+/// Accepts a public `https://` address with no credentials. The refusal never repeats the address,
+/// because it may hold a private path or a password.
+///
+/// # Errors
+/// When the address is a path, uses another scheme or holds a user name.
+pub fn public_address(field: &str, address: &str) -> Result<(), String> {
+    let Some(rest) = address.strip_prefix("https://") else {
+        return Err(format!(
+            "{field} must be a public https:// address. To read from a copy on your machine, keep the public \
+             address and run this inside the project:\n  git config --local url.\"<your path>\".insteadOf \
+             \"<public address>\""
+        ));
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    if host.is_empty() || host.contains('@') {
+        return Err(format!(
+            "{field} must name a host and hold no user name or password."
+        ));
+    }
+    if address.contains(|c: char| c.is_whitespace() || c.is_control() || "\"\\?#".contains(c)) {
+        return Err(format!(
+            "{field} holds a character that an address here may not have."
+        ));
+    }
+    Ok(())
+}
+
+/// Accepts the address of a book: a public `https://` address of a file, or an ISBN.
+///
+/// # Errors
+/// When it is neither. The refusal never repeats the address.
+pub fn book_address(address: &str) -> Result<(), String> {
+    let Some(number) = address.strip_prefix("isbn:") else {
+        public_address("file", address)
+            .map_err(|why| format!("{why}\nA book with no web address is named by its ISBN, such as isbn:9781484200773."))?;
+        let path = address["https://".len()..].split_once('/');
+        return match path {
+            Some((_, path)) if !path.is_empty() && !path.ends_with('/') => Ok(()),
+            _ => Err("file must be the address of the book's file.".to_owned()),
+        };
+    };
+    if is_isbn(number) {
+        Ok(())
+    } else {
+        Err("file holds an ISBN that is not valid. Write its 10 or 13 digits with no spaces or hyphens."
+            .to_owned())
+    }
+}
+
+/// Checks the length and the check digit of an ISBN.
+fn is_isbn(number: &str) -> bool {
+    let digits: Option<Vec<u32>> = number
+        .char_indices()
+        .map(|(i, c)| {
+            if i == 9 && c == 'X' {
+                Some(10)
+            } else {
+                c.to_digit(10)
+            }
+        })
+        .collect();
+    match digits.as_deref() {
+        Some(d) if d.len() == 10 => {
+            (1..=10).rev().zip(d).map(|(w, d)| w * d).sum::<u32>() % 11 == 0
+        }
+        Some(d) if d.len() == 13 => {
+            !d.contains(&10)
+                && [1, 3]
+                    .iter()
+                    .cycle()
+                    .zip(d)
+                    .map(|(w, d)| w * d)
+                    .sum::<u32>()
+                    % 10
+                    == 0
+        }
+        _ => false,
+    }
+}
+
+/// The name of a book's file, which its pages have in the graph. An ISBN stands for itself, because
+/// the name of a private copy is private.
+#[must_use]
+pub fn book_name(address: &str) -> &str {
+    address.rsplit('/').next().unwrap_or(address)
+}
+
+/// The folder of a repository to read, as git names it. The whole repository is an empty name. The
+/// refusal never repeats the path, because it may be a private one.
+///
+/// # Errors
+/// When the path leads out of the repository.
+pub fn folder(path: &str) -> Result<String, String> {
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    let inside = !path.starts_with(['/', '~']) && !path.contains(['\\', ':', '\0']);
+    if path.is_empty() || !inside || parts.contains(&"..") {
+        return Err(
+            "path must be a folder inside the repository, such as src, or . for all of it."
+                .to_owned(),
+        );
+    }
+    Ok(parts.join("/"))
+}
+
+/// Accepts a version number that is safe as a folder name and as part of a git name.
+///
+/// # Errors
+/// When the version does not start with a digit or holds anything but letters, digits, `.` and `-`.
+pub fn version(text: &str) -> Result<(), String> {
+    let plain = text
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    if plain
+        && text.starts_with(|c: char| c.is_ascii_digit())
+        && !text.contains("..")
+        && !text.ends_with('.')
+    {
+        Ok(())
+    } else {
+        Err(format!("{text:?} is not a version number such as 12.1.0."))
+    }
+}
+
+/// Puts a version into a pattern such as `v{version}` or `{major}.x`.
+#[must_use]
+pub fn expand(pattern: &str, version: &str) -> String {
+    let major = version.split('.').next().unwrap_or(version);
+    pattern
+        .replace("{version}", version)
+        .replace("{major}", major)
+}
+
+/// The commit a branch was at on a date. `log` is the branch's first parents, newest first, each
+/// with its committer date.
+#[must_use]
+pub fn at_date(log: &[(String, i64)], date: i64) -> Option<&str> {
+    log.iter()
+        .find(|(_, committed)| *committed <= date)
+        .map(|(id, _)| id.as_str())
+}
+
+/// What to do with a commit that was looked up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Record,
+    Same,
+    /// The recorded commit, which is kept.
+    Differs(String),
+}
+
+#[must_use]
+pub fn compare(recorded: &[Release], found: &Release) -> Change {
+    match recorded
+        .iter()
+        .find(|r| r.version == found.version && r.repo == found.repo)
+    {
+        None => Change::Record,
+        Some(r) if r.commit == found.commit => Change::Same,
+        Some(r) => Change::Differs(r.commit.clone()),
+    }
+}
+
+/// `releases.toml` with new entries after what it already holds. Every value was checked, so none
+/// needs escaping.
+#[must_use]
+pub fn append(text: &str, new: &[&Release]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !text.trim().is_empty() {
+        parts.push(format!("{}\n", text.trim_end()));
+    }
+    parts.extend(new.iter().map(|r| {
+        let (address, id) = if r.book {
+            ("file", "sha256")
+        } else {
+            ("repo", "commit")
+        };
+        format!(
+            "[[release]]\nversion = \"{}\"\n{address} = \"{}\"\n{id} = \"{}\"\n",
+            r.version, r.repo, r.commit
+        )
+    }));
+    parts.join("\n")
+}
+
+/// The folder name for a project copied from a web address.
+///
+/// # Errors
+/// When the address is not public or does not end in a usable name.
+pub fn project_name(address: &str) -> Result<&str, String> {
+    public_address("repo", address)?;
+    let path = address["https://".len()..].trim_end_matches('/');
+    let name = path
+        .split_once('/')
+        .map_or("", |(_, rest)| rest.rsplit('/').next().unwrap_or_default());
+    let name = name.trim_end_matches(".git");
+    if name.is_empty() || name.starts_with(['.', '-']) {
+        return Err("The address does not end in a project name.".to_owned());
+    }
+    Ok(name)
+}
+
+/// A full commit ID: 40 hexadecimal characters.
+#[must_use]
+pub fn full_id(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "09f4a014c3fea7726c6824f5e04fca6ee165e328";
+
+    fn source(repo: &str, rule: &str) -> String {
+        format!("[[source]]\nrepo = \"{repo}\"\npath = \"src\"\n{rule}\n")
+    }
+
+    #[test]
+    fn a_path_is_refused_and_never_repeated() {
+        for private in [
+            "/Users/me/framework",
+            "../framework",
+            "file:///Users/me/framework",
+            "ext::sh -c me",
+        ] {
+            let error = sources(&source(private, "tag = \"v{version}\"")).unwrap_err();
+            assert!(error.contains("insteadOf"), "{error}");
+            assert!(
+                !error.contains("me/framework") && !error.contains("sh -c"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_password_in_an_address_is_refused_and_never_repeated() {
+        let error = sources(&source(
+            "https://mary:secret@github.com/a/b",
+            "tag = \"{version}\"",
+        ))
+        .unwrap_err();
+        assert!(!error.contains("secret"), "{error}");
+    }
+
+    #[test]
+    fn a_folder_stays_inside_its_repository() {
+        assert_eq!(folder("."), Ok(String::new()));
+        assert_eq!(folder("./src/Illuminate/"), Ok("src/Illuminate".to_owned()));
+        for bad in ["", "/Users/me", "~/me", "../me", "src/../..", "C:\\me"] {
+            let error = folder(bad).unwrap_err();
+            assert!(
+                !error.contains("me/") && !error.contains("Users"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_has_one_source_with_a_tag() {
+        let code = source("https://example.com/code", "tag = \"v{version}\"");
+        let docs = source("https://example.com/docs", "branch = \"{major}.x\"");
+        assert_eq!(sources(&format!("{code}{docs}")).unwrap().len(), 2);
+        assert!(sources(&docs).is_err());
+        assert!(sources(&format!("{code}{code}")).is_err());
+        assert!(sources(&source("https://example.com/code", "")).is_err());
+    }
+
+    #[test]
+    fn a_book_has_a_web_address_or_an_isbn() {
+        let book = |file: &str| sources(&format!("[[source]]\nfile = \"{file}\"\n"));
+        for good in [
+            "https://example.com/{version}/book.pdf",
+            "isbn:9781484200773",
+            "isbn:080442957X",
+        ] {
+            assert_eq!(book(good).unwrap()[0].rule(), Ok(Rule::File), "{good}");
+        }
+        for bad in [
+            "/Users/me/book.pdf",
+            "http://example.com/me.pdf",
+            "https://example.com",
+            "isbn:9781484200774",
+            "isbn:978-1-4842-0077-3",
+            "isbn:/Users/me",
+        ] {
+            let error = book(bad).unwrap_err();
+            assert!(
+                !error.contains("me.pdf") && !error.contains("Users"),
+                "{error}"
+            );
+        }
+        let code = source("https://example.com/code", "tag = \"v{version}\"");
+        assert!(sources(&format!("{code}file = \"https://example.com/a.pdf\"")).is_err());
+        let docs = source("https://example.com/docs", "branch = \"1.x\"");
+        let file = "[[source]]\nfile = \"https://example.com/a.pdf\"\n";
+        assert!(
+            sources(&format!("{docs}{file}")).is_err(),
+            "no tag to follow"
+        );
+        assert_eq!(sources(&format!("{code}{file}")).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_version_is_safe_as_a_folder_and_a_git_name() {
+        for good in ["12.1.0", "9.0.0-beta.1", "5.3"] {
+            assert!(version(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "v12.1.0",
+            "../12",
+            "12..1",
+            "12/1",
+            "--upload-pack",
+            "12.1.0 ",
+            "12.",
+        ] {
+            assert!(version(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn patterns_take_the_version_and_the_major_number() {
+        assert_eq!(expand("v{version}", "12.1.0"), "v12.1.0");
+        assert_eq!(expand("{major}.x", "12.1.0"), "12.x");
+    }
+
+    #[test]
+    fn the_branch_commit_is_the_newest_one_not_after_the_release() {
+        let log = [
+            ("c".to_owned(), 30),
+            ("b".to_owned(), 20),
+            ("a".to_owned(), 10),
+        ];
+        assert_eq!(at_date(&log, 25), Some("b"));
+        assert_eq!(at_date(&log, 20), Some("b"));
+        assert_eq!(at_date(&log, 5), None);
+    }
+
+    #[test]
+    fn a_recorded_commit_is_kept_when_the_source_moved() {
+        let old = Release {
+            version: "1.0.0".into(),
+            repo: "https://example.com/a".into(),
+            commit: ID.into(),
+            book: false,
+        };
+        let moved = Release {
+            commit: ID.replace('0', "1"),
+            ..old.clone()
+        };
+        assert_eq!(compare(&[], &old), Change::Record);
+        assert_eq!(compare(std::slice::from_ref(&old), &old), Change::Same);
+        assert_eq!(
+            compare(std::slice::from_ref(&old), &moved),
+            Change::Differs(ID.into())
+        );
+    }
+
+    #[test]
+    fn entries_read_back_and_keep_what_was_there() {
+        let release = Release {
+            version: "1.0.0".into(),
+            repo: "https://example.com/a".into(),
+            commit: ID.into(),
+            book: false,
+        };
+        let book = Release {
+            repo: "isbn:9781484200773".into(),
+            commit: ID.repeat(2)[..64].to_owned(),
+            book: true,
+            ..release.clone()
+        };
+        let once = append("# my note\n\n\n", &[&release]);
+        assert!(once.starts_with("# my note\n\n[[release]]"), "{once}");
+        assert_eq!(releases(&append(&once, &[&book])).unwrap(), [release, book]);
+    }
+
+    #[test]
+    fn a_project_is_named_by_the_end_of_its_address() {
+        assert_eq!(
+            project_name("https://github.com/you/laravel.git"),
+            Ok("laravel")
+        );
+        for bad in [
+            "https://github.com",
+            "https://github.com/you/..",
+            "https://github.com/you/-x",
+            "git@github.com:you/x",
+        ] {
+            assert!(project_name(bad).is_err(), "{bad}");
+        }
+    }
+}
