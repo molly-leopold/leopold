@@ -314,6 +314,33 @@ pub fn wanting(text: &str) -> Vec<Wanting> {
     found
 }
 
+/// A source that a version was made from, as its `CREDITS.md` names it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub address: String,
+    /// The full commit ID, or the SHA-256 of a book or website.
+    pub id: String,
+    pub book: bool,
+}
+
+/// The sources that a `CREDITS.md` names.
+#[must_use]
+pub fn origins(text: &str) -> Vec<Origin> {
+    let lines: Vec<&str> = text.lines().collect();
+    lines
+        .windows(3)
+        .filter_map(|lines| {
+            let address = lines[0].strip_prefix("## ")?;
+            let (what, id) = lines[2].strip_prefix("- Read at ")?.split_once(' ')?;
+            Some(Origin {
+                address: address.to_owned(),
+                id: id.trim_matches('`').to_owned(),
+                book: what == "SHA-256",
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

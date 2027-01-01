@@ -211,6 +211,8 @@ leopold update laravel
 
 `new` expects the code in `src`, tags such as `v12.1.0`, and documentation in branches such as `12.x`. Change that with `--path`, `--tag`, `--docs-path` and `--branch`, or in `sources.toml`.
 
+`publish` and `update` also write a `README.md` for the front page of the repository. It says that the graph is the output of publicly available documentation and code processed by Leopold, links to every source, and gives the exact commit of each version. Once you change that file, Leopold leaves it alone. Delete it to get a new one.
+
 Everything in the project's git history becomes public, with the name and email you set in git. Leopold never overwrites what is already published.
 
 An issue stays open when its release now points to another commit, or is gone. You decide which graph to keep.

@@ -4,7 +4,7 @@
 //! [`model`] decides what to record. [`graph`] turns the files of a release into its graph, with
 //! [`php`], [`code`], [`template`], [`markdown`], [`rest`], [`pdf`], [`epub`], [`web`], [`archive`], [`site`] and [`text`]. None of them does input or output. [`git`],
 //! [`book`], [`crawl`] and [`project`] do the input and output and decide nothing. [`commands`] is what the program runs.
-//! [`guide`] asks the questions of `leopold add`.
+//! [`readme`] introduces a published project to its readers. [`guide`] asks the questions of `leopold add`.
 //! The program reaches GitHub through [`github`], and [`issue`] reads the issues found there. [`tracker`] keeps
 //! track of what was imported, and [`ui`] shows it.
 
@@ -25,6 +25,7 @@ pub mod model;
 pub mod pdf;
 pub mod php;
 pub mod project;
+pub mod readme;
 pub mod rest;
 pub mod site;
 pub mod template;

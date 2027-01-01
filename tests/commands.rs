@@ -260,6 +260,45 @@ fn a_published_version_gets_its_credits_when_it_is_built_again() {
 }
 
 #[test]
+fn publishing_keeps_the_readme_up_to_date_until_a_person_changes_it() {
+    let desk = desk("readme");
+    desk.leopold(&["project", "1.2.0"]).unwrap();
+    desk.leopold(&["publish", "project", "chosen/project"])
+        .unwrap();
+    let file = desk.project.join("README.md");
+    let text = fs::read_to_string(&file).unwrap();
+    let id = git(
+        &desk.lab.0.join("code"),
+        0,
+        &["rev-parse", "v1.2.0^{commit}"],
+    );
+    assert!(
+        text.starts_with("# project\n") && text.contains(&id),
+        "{text}"
+    );
+    assert_eq!(desk.published(), head(&desk.project));
+    desk.leopold(&["publish", "project"]).unwrap();
+    assert_eq!(desk.published(), head(&desk.project));
+    assert_eq!(git(&desk.project, 0, &["rev-list", "--count", "HEAD"]), "2");
+
+    // As an earlier Leopold left it.
+    git(&desk.project, 0, &["rm", "-q", "README.md"]);
+    git(&desk.project, 0, &["add", "--all"]);
+    commit(&desk.project, 0);
+    let said = desk.leopold(&["publish", "project"]).unwrap();
+    assert!(said.contains("saved     README.md"), "{said}");
+
+    let own = text.replace("# project", "# My graph");
+    fs::write(&file, &own).unwrap();
+    git(&desk.project, 0, &["add", "--all"]);
+    commit(&desk.project, 0);
+    let said = desk.leopold(&["publish", "project"]).unwrap();
+    assert!(said.contains("kept"), "{said}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), own);
+    assert_eq!(desk.published(), head(&desk.project));
+}
+
+#[test]
 fn a_source_with_no_licence_on_record_stops_publishing() {
     let desk = desk("unlicensed");
     let code = desk.lab.0.join("code");

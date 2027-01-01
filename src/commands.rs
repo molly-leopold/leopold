@@ -7,7 +7,7 @@ use crate::issue::{self, Ask};
 use crate::model::{self, Change};
 use crate::project::{self, Recorded};
 use crate::tracker::{self, List};
-use crate::{credits, git, github};
+use crate::{credits, git, github, readme};
 
 /// The repository that watches the sources and holds the issues, unless the git setting
 /// `leopold.issues` names another.
@@ -292,7 +292,7 @@ pub fn ready(folder: &Path) -> Result<(), String> {
 
 /// Sends the project's history to its public repository, and adds the project to the watched ones.
 /// Makes the public repository on GitHub first when the project has none. Its name is `slug`, or else
-/// the name of the folder under the usual owner.
+/// the name of the folder under the usual owner. The `README.md` is brought up to date before that.
 ///
 /// # Errors
 /// When nothing is built yet, a source has no licence on record, the project has another repository, or GitHub or git refuses.
@@ -304,6 +304,7 @@ pub fn publish(folder: &Path, slug: Option<&str>) -> Result<(), String> {
         return Err("There is nothing to publish yet. Build a version first.".to_owned());
     };
     ready(folder)?;
+    let listed = model::sources(&sources)?;
     let origin = if let Some(origin) = git::origin(folder) {
         let other = |wanted: &&str| {
             !issue::slug(&origin).is_some_and(|slug| slug.eq_ignore_ascii_case(wanted))
@@ -313,6 +314,7 @@ pub fn publish(folder: &Path, slug: Option<&str>) -> Result<(), String> {
                 "This project is already published somewhere other than {wanted}."
             ));
         }
+        introduce(folder, issue::slug(&origin), &listed)?;
         origin
     } else {
         let slug = slug.map(str::to_owned).or_else(|| usual(folder)).ok_or(
@@ -320,6 +322,7 @@ pub fn publish(folder: &Path, slug: Option<&str>) -> Result<(), String> {
              leopold publish <project> <owner>/<name>",
         )?;
         let address = format!("https://github.com/{slug}");
+        introduce(folder, Some(&slug), &listed)?;
         github::create(&slug)?;
         git::set_origin(folder, &address)?;
         println!("made      {address}");
@@ -327,7 +330,7 @@ pub fn publish(folder: &Path, slug: Option<&str>) -> Result<(), String> {
     };
     git::push(folder)?;
     println!("published {}", git::head(folder)?);
-    if model::sources(&sources)?.iter().all(|s| s.book) {
+    if listed.iter().all(|s| s.book) {
         println!("not watched, because books and websites have no releases to follow");
         return Ok(());
     }
@@ -341,6 +344,19 @@ pub fn publish(folder: &Path, slug: Option<&str>) -> Result<(), String> {
         .map(|(file, text)| (format!("{TRACKED}/{name}/{file}"), text));
     if github::set_files(&home, &format!("Watch {name}"), &files)? {
         println!("watched   {name}");
+    }
+    Ok(())
+}
+
+/// Brings the `README.md` of a project up to date, and says when it is left to the person.
+fn introduce(folder: &Path, slug: Option<&str>, sources: &[model::Source]) -> Result<(), String> {
+    let usual = usual(folder);
+    let name = slug.or(usual.as_deref()).unwrap_or("graph");
+    let name = name.rsplit('/').next().unwrap_or(name);
+    match readme::save(folder, name, sources)? {
+        readme::Done::Saved => println!("saved     {}", readme::FILE),
+        readme::Done::Same => {}
+        readme::Done::Theirs => println!("kept      your own README as it is"),
     }
     Ok(())
 }
