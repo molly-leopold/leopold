@@ -1,0 +1,9 @@
+[[release]]
+version = "2.28.0"
+repo = "https://github.com/laravel/octane"
+commit = "c6254f3e6e5da083b65ddd4f8fe9b99b82f2ea5d"
+
+[[release]]
+version = "2.28.0"
+repo = "https://github.com/laravel/docs"
+commit = "0a2147bea72114dc1c81fdf5e74ad60ed53dfc26"
