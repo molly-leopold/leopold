@@ -2,11 +2,13 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use leopold::commands::{self, New};
+use leopold::guide;
 use leopold::tracker::List;
 use leopold::ui::Server;
 
 const USE: &str = "\
-Use: leopold <project> <version>               build the graph of a release
+Use: leopold add                               answer a few questions, and it does the rest
+     leopold <project> <version>               build the graph of a release
      leopold new <project> <code> [<docs>]     start a project from the addresses of its repositories
      leopold publish <project> [<owner/name>]  send the project to its public repository
      leopold issues [<project>]                list the issues that ask for an update
@@ -21,6 +23,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["ui"] => show(),
+        ["add"] => guide::add(&mut std::io::stdin().lock()),
         ["new", place, ref rest @ ..] if !place.starts_with('-') => {
             New::read(rest).and_then(|new| commands::new(place, &new))
         }
@@ -34,7 +37,7 @@ fn main() -> ExitCode {
         ["update", place, version] => {
             commands::open(place).and_then(|p| commands::update(&p, Some(version)))
         }
-        ["ui" | "new" | "publish" | "issues" | "update", ..] => return help(),
+        ["ui" | "add" | "new" | "publish" | "issues" | "update", ..] => return help(),
         [place, version] => {
             commands::open(place).and_then(|p| commands::import(&p, version).map(drop))
         }

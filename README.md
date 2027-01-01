@@ -6,6 +6,18 @@ Versioned, deterministic source and documentation graphs for citing every call i
 
 ## Use it
 
+```
+leopold add
+```
+
+This asks what to add and where its documentation is, and suggests what it finds: the newest release, the folder of the code, the documentation and a name. Press Enter to accept a suggestion. It then makes the project, builds its graph and, when you say yes, publishes it on GitHub. An open issue that asked for that release is closed.
+
+- It takes a GitHub repository with release tags, or a book in PDF or EPUB. Documentation websites are not supported yet.
+- When the documentation is in the same repository as the code, the whole repository is read, tests included.
+- Nothing is made before you confirm, and nothing is public before you agree to publish.
+
+The rest of this page shows how to do the same by hand.
+
 A project is a git repository with a `sources.toml`:
 
 ```toml
@@ -63,7 +75,7 @@ git config --local url."/path/to/book.epub".insteadOf "isbn:9781484200773"
 - A PDF or EPUB inside a repository needs no source. It is read with the rest.
 - Downloads need the `curl` program.
 
-## Start, publish and update a project
+## Start, publish and update a project by hand
 
 These commands work through [`gh`](https://cli.github.com), GitHub's command-line tool. Run `gh auth login` once.
 

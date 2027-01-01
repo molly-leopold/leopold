@@ -29,19 +29,25 @@ pub struct New<'a> {
 }
 
 impl<'a> New<'a> {
-    /// Reads the code's address, the documentation's address when there is one, and the options.
-    ///
-    /// # Errors
-    /// When an option is unknown or has no value, or the addresses are not one or two.
-    pub fn read(args: &[&'a str]) -> Result<Self, String> {
-        let mut new = New {
-            code: "",
+    /// Code without documentation, with the usual rules.
+    #[must_use]
+    pub fn of(code: &'a str) -> Self {
+        New {
+            code,
             path: "src",
             tag: "v{version}",
             docs: None,
             docs_path: ".",
             branch: "{major}.x",
-        };
+        }
+    }
+
+    /// Reads the code's address, the documentation's address when there is one, and the options.
+    ///
+    /// # Errors
+    /// When an option is unknown or has no value, or the addresses are not one or two.
+    pub fn read(args: &[&'a str]) -> Result<Self, String> {
+        let mut new = New::of("");
         let mut addresses = Vec::new();
         let mut rest = args.iter();
         while let Some(&arg) = rest.next() {
@@ -69,8 +75,8 @@ impl<'a> New<'a> {
     }
 
     /// The `sources.toml` of the new project.
-    fn sources(&self) -> String {
-        let quoted = |text: &str| toml::Value::String(text.to_owned()).to_string();
+    #[must_use]
+    pub fn sources(&self) -> String {
         let source = |repo, path, rule, pattern| {
             format!(
                 "[[source]]\nrepo = {}\npath = {}\n{rule} = {}\n",
@@ -107,7 +113,7 @@ pub fn open(place: &str) -> Result<PathBuf, String> {
     match found.len() {
         0 => Err(format!(
             "There is no project named {place} on this computer. To start it, run:\n  \
-             leopold new {place} <code> [<docs>]\nIf you have it in a folder with another name, give \
+             leopold add\nIf you have it in a folder with another name, give \
              the path of that folder instead of the name."
         )),
         1 => Ok(found.remove(0)),
@@ -125,14 +131,31 @@ fn lines(paths: &[PathBuf]) -> String {
         .collect()
 }
 
-/// Makes a folder for a new project, as a git repository with a `sources.toml`, and adds it to the
-/// import tracker. A name goes in [`tracker::graphs`], whatever the current folder is.
+fn quoted(text: &str) -> String {
+    toml::Value::String(text.to_owned()).to_string()
+}
+
+/// The entry of a book in `sources.toml`.
+#[must_use]
+pub fn book_source(address: &str) -> String {
+    format!("[[source]]\nfile = {}\n", quoted(address))
+}
+
+/// Starts a project, and says what to do next.
 ///
 /// # Errors
-/// When the project or its folder exists, or a source is refused. Nothing is made then.
+/// When [`start`] refuses.
 pub fn new(place: &str, new: &New) -> Result<(), String> {
-    let sources = new.sources();
-    model::sources(&sources)?;
+    start(place, &new.sources())?;
+    println!("Next: leopold {place} <version>");
+    Ok(())
+}
+
+/// The folder for a new project. A name goes in [`tracker::graphs`], whatever the current folder is.
+///
+/// # Errors
+/// When the project or its folder exists.
+pub fn free(place: &str) -> Result<PathBuf, String> {
     let folder = if is_name(place) {
         let found = List::open()?.named(place, Path::new("."))?;
         if !found.is_empty() {
@@ -146,17 +169,28 @@ pub fn new(place: &str, new: &New) -> Result<(), String> {
     } else {
         PathBuf::from(place)
     };
-    let shown = folder.display();
     if folder.exists() {
-        return Err(format!("{shown} exists already."));
+        return Err(format!("{} exists already.", folder.display()));
     }
+    Ok(folder)
+}
+
+/// Makes a folder for a new project, as a git repository with a `sources.toml`, and adds it to the
+/// import tracker. Gives the folder.
+///
+/// # Errors
+/// When the project or its folder exists, or a source is refused. Nothing is made then.
+pub fn start(place: &str, sources: &str) -> Result<PathBuf, String> {
+    model::sources(sources)?;
+    let folder = free(place)?;
+    let shown = folder.display();
     let failed = |e: std::io::Error| format!("{shown} cannot be made: {e}");
     fs::create_dir_all(&folder).map_err(failed)?;
     git::init(&folder)?;
     fs::write(folder.join("sources.toml"), sources).map_err(failed)?;
     track(&folder);
-    println!("made      {shown}\nNext: leopold {place} <version>");
-    Ok(())
+    println!("made      {shown}");
+    Ok(folder)
 }
 
 /// Adds a project to the import tracker. The list is a convenience, so it never stops a command.
@@ -276,7 +310,8 @@ fn watched(home: &str, name: &str, sources: &str) -> Result<String, String> {
 
 /// The usual name of a project's public repository: its folder's, under the owner in the
 /// settings, or else [`OWNER`].
-fn usual(folder: &Path) -> Option<String> {
+#[must_use]
+pub fn usual(folder: &Path) -> Option<String> {
     let owner = git::setting(folder, "leopold.owner").unwrap_or_else(|| OWNER.to_owned());
     let full = folder.canonicalize().ok()?;
     Some(format!("{owner}/{}", full.file_name()?.to_str()?))
@@ -362,6 +397,34 @@ pub fn update(folder: &Path, version: Option<&str>) -> Result<(), String> {
 fn settle(folder: &Path, home: &str, version: &str, asks: &[&Ask]) -> Result<(), String> {
     let results = import(folder, version)?;
     publish(folder, None)?;
+    close(folder, home, version, asks, &results)
+}
+
+/// Closes the open issues that asked for a version that is now published. A project of only books has
+/// none.
+///
+/// # Errors
+/// When the issues cannot be read or closed.
+pub fn answer(folder: &Path, version: &str, results: &[Recorded]) -> Result<(), String> {
+    if results.iter().all(|r| r.release.book) {
+        return Ok(());
+    }
+    let home = home(folder);
+    let asks = wanted(folder, &home, Some(version))?;
+    let asks: Vec<&Ask> = asks
+        .iter()
+        .filter(|a| a.change != issue::Change::Removed)
+        .collect();
+    close(folder, &home, version, &asks, results)
+}
+
+fn close(
+    folder: &Path,
+    home: &str,
+    version: &str,
+    asks: &[&Ask],
+    results: &[Recorded],
+) -> Result<(), String> {
     let place = git::origin(folder)
         .as_deref()
         .and_then(issue::slug)

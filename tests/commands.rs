@@ -72,9 +72,21 @@ impl Desk {
     }
 
     fn leopold_in(&self, folder: &Path, args: &[&str]) -> Result<String, String> {
+        self.run(folder, args, "")
+    }
+
+    /// Runs `leopold add` with these answers.
+    fn answer(&self, answers: &str) -> Result<String, String> {
+        self.run(&self.lab.0, &["add"], answers)
+    }
+
+    fn run(&self, folder: &Path, args: &[&str], answers: &str) -> Result<String, String> {
         let path = std::env::var("PATH").unwrap();
+        let typed = self.lab.0.join("typed");
+        fs::write(&typed, answers).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_leopold"))
             .args(args)
+            .stdin(fs::File::open(typed).unwrap())
             .current_dir(folder)
             .env(
                 "PATH",
@@ -368,4 +380,84 @@ fn a_project_of_only_books_is_published_and_not_watched() {
         .unwrap();
     assert!(text.contains("not watched"), "{text}");
     assert!(!desk.calls().contains("watch/tracked"));
+}
+
+/// Sends GitHub addresses to the repositories of [`lab`], and sets a name for git, as a person's own
+/// settings do.
+fn settings(desk: &Desk) {
+    let me = desk.lab.0.join("me");
+    fs::create_dir(&me).unwrap();
+    let mut text = "[user]\nname = Chosen\nemail = chosen@example.com\n".to_owned();
+    for (folder, address) in [
+        ("code", "https://github.com/chosen/code"),
+        ("docs", "https://github.com/chosen/docs"),
+        ("public", "https://github.com/molly-leopold/code"),
+        ("none", "https://github.com/"),
+    ] {
+        let folder = desk.lab.0.join(folder);
+        text += &format!("[url \"{}\"]\ninsteadOf = {address}\n", folder.display());
+    }
+    fs::write(me.join(".gitconfig"), text).unwrap();
+}
+
+#[test]
+fn the_questions_lead_to_a_published_project() {
+    let desk = desk("add");
+    settings(&desk);
+    let body = "<!-- leopold: {\"repo\":\"https://github.com/chosen/code\",\"version\":\"1.2.0\",\"change\":\"new\"} -->";
+    let list = serde_json::json!([{ "number": 7, "body": body }]);
+    fs::write(desk.lab.0.join("bin/issues"), list.to_string()).unwrap();
+
+    // GitHub, a website and then the code, the newest release, the documentation that was found and its
+    // branch, the code's folder, the name, and yes twice.
+    let answers = "\nhttps://example.com/docs\ngithub.com/chosen/code\n\n\n\n1.x\n\n\n\ny\n";
+    let said = desk.answer(answers).unwrap();
+    assert!(
+        said.contains("cannot read documentation websites"),
+        "{said}"
+    );
+    assert!(
+        said.contains("found https://github.com/chosen/docs"),
+        "{said}"
+    );
+    assert!(said.contains("closed    #7"), "{said}");
+    let project = desk.lab.0.join("me/graphs/code");
+    assert!(project.join("1.2.0/nodes.jsonl").is_file());
+    let sources = fs::read_to_string(project.join("sources.toml")).unwrap();
+    assert!(
+        sources.contains("path = \"src\"") && sources.contains("branch = \"1.x\""),
+        "{sources}"
+    );
+    assert_eq!(desk.published(), head(&project));
+}
+
+#[test]
+fn nothing_is_made_or_published_without_a_yes() {
+    let desk = desk("add-no");
+    settings(&desk);
+    let to_the_end = "1\nchosen/code\n\n4\n\nmine\n";
+    let error = desk.answer(to_the_end).unwrap_err();
+    assert!(error.contains("no answer"), "{error}");
+    desk.answer(&format!("{to_the_end}no\n")).unwrap();
+    assert!(!desk.lab.0.join("me/graphs").exists());
+
+    let said = desk.answer(&format!("{to_the_end}\n\n")).unwrap();
+    assert!(said.contains("leopold publish mine"), "{said}");
+    assert!(desk.lab.0.join("me/graphs/mine/1.2.0").is_dir());
+    assert_eq!(desk.calls(), "");
+    assert_eq!(desk.published(), "");
+}
+
+#[test]
+fn a_book_on_this_computer_is_added_by_its_isbn() {
+    let desk = desk("add-book");
+    settings(&desk);
+    let book = desk.lab.0.join("me/book.pdf");
+    fs::write(&book, lab::pdf(&["Queues"], &[])).unwrap();
+    desk.answer("2\n978-1-4842-0077-3\n~/none.pdf\n~/book.pdf\nbook\n\n\n\n")
+        .unwrap();
+    let project = desk.lab.0.join("me/graphs/book");
+    assert!(project.join("1.0/nodes.jsonl").is_file());
+    let sources = fs::read_to_string(project.join("sources.toml")).unwrap();
+    assert_eq!(sources, "[[source]]\nfile = \"isbn:9781484200773\"\n");
 }

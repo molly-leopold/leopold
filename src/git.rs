@@ -1,6 +1,6 @@
 //! Calls to the `git` program. Each takes text that [`crate::model`] has already checked.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -137,6 +137,76 @@ fn bare(project: &Path, store: PathBuf) -> Result<PathBuf, String> {
 pub fn location(project: &Path, address: &str) -> Result<String, String> {
     run(project, &["ls-remote", "--get-url", "--", address])
         .map(|text| text.trim_end_matches('\n').to_owned())
+}
+
+/// What a repository holds.
+#[derive(Debug, Default)]
+pub struct Refs {
+    /// The commit of each tag.
+    pub tags: BTreeMap<String, String>,
+    pub branches: BTreeSet<String>,
+    /// The branch that a copy starts on.
+    pub main: Option<String>,
+}
+
+/// Lists the tags and branches of a repository.
+///
+/// # Errors
+/// When the repository cannot be read.
+pub fn refs(address: &str) -> Result<Refs, String> {
+    let text = run(Path::new("."), &["ls-remote", "--symref", "--", address])?;
+    let mut refs = Refs::default();
+    for (id, name) in text.lines().filter_map(|l| l.split_once('\t')) {
+        if let Some(branch) = id.strip_prefix("ref: refs/heads/") {
+            if name == "HEAD" {
+                refs.main = Some(branch.to_owned());
+            }
+        } else if let Some(branch) = name.strip_prefix("refs/heads/") {
+            refs.branches.insert(branch.to_owned());
+        } else if let Some(tag) = name.strip_prefix("refs/tags/") {
+            // A signed or annotated tag is listed twice. The second line has the commit.
+            let tag = tag.strip_suffix("^{}").unwrap_or(tag);
+            refs.tags.insert(tag.to_owned(), id.to_owned());
+        }
+    }
+    Ok(refs)
+}
+
+/// The path of every file in a commit. Uses a store that is removed again.
+///
+/// # Errors
+/// When the commit cannot be obtained.
+pub fn names(address: &str, commit: &str) -> Result<Vec<String>, String> {
+    let store = std::env::temp_dir().join(format!("leopold-names-{}", std::process::id()));
+    let read = || {
+        let store = bare(Path::new("."), store.clone())?;
+        run(
+            &store,
+            &[
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--depth=1",
+                "--filter=blob:none",
+                "--",
+                address,
+                commit,
+            ],
+        )?;
+        run(&store, &["ls-tree", "-r", "-z", "--name-only", commit])
+    };
+    let text = read();
+    let _ = std::fs::remove_dir_all(&store);
+    Ok(text?.split_terminator('\0').map(str::to_owned).collect())
+}
+
+/// Makes git read an address from a file on this machine. The setting is never committed.
+///
+/// # Errors
+/// When git cannot save it.
+pub fn read_from(project: &Path, address: &str, file: &Path) -> Result<(), String> {
+    let key = format!("url.{}.insteadOf", file.display());
+    run(project, &["config", "--local", &key, address]).map(drop)
 }
 
 /// The commit a tag points to, or nothing when there is no such tag.
