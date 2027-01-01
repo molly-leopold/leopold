@@ -1,0 +1,9 @@
+[[release]]
+version = "2.13.0"
+repo = "https://github.com/laravel/envoy"
+commit = "b770b323bcfe0f5780e432f2b64641ce6df773fd"
+
+[[release]]
+version = "2.13.0"
+repo = "https://github.com/laravel/docs"
+commit = "a45f0f5284aa4942947267d0ff3cd375d6f15346"
