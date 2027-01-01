@@ -1,6 +1,8 @@
-//! Reads the chapters of one EPUB: their text, sections, links and code.
+//! Reads the chapters of one EPUB, or the pages of a zip of web pages: their text, sections, links
+//! and code.
 //!
-//! A chapter is a file of XHTML. Its text is kept without the markup, and [`Places`] knows where each
+//! A chapter is a file of XHTML, or of HTML in a zip of web pages, such as the documentation that
+//! SQLite offers for download. Its text is kept without the markup, and [`Places`] knows where each
 //! part of that text stands in the file.
 
 use std::collections::{HashMap, HashSet};
@@ -16,7 +18,7 @@ use crate::pdf::NO_TEXT;
 use crate::text::At;
 
 const DAMAGED: &str = "damaged EPUB";
-const NOT_EPUB: &str = "not an EPUB";
+const NOT_EPUB: &str = "not an EPUB or a zip of web pages";
 const LOCKED: &str = "locked with a password";
 /// The most bytes one file in a book may hold. A small archive can claim to hold far more.
 const LARGEST: u64 = 64 << 20;
@@ -170,7 +172,14 @@ impl<'a> Book<'a> {
                 return Err("locked against copying");
             }
         }
-        let container = book.xml("META-INF/container.xml")?.ok_or(NOT_EPUB)?;
+        let Some(container) = book.xml("META-INF/container.xml")? else {
+            book.chapters = pages(&book.archive);
+            return if book.chapters.is_empty() {
+                Err(NOT_EPUB)
+            } else {
+                Ok(book)
+            };
+        };
         let container = elements(&container)?;
         let package = container
             .iter()
@@ -273,6 +282,30 @@ fn chapters(package: &str, content: &[Element]) -> Vec<(String, bool)> {
         .collect()
 }
 
+/// The web pages of an archive that is not an EPUB, each `index.html` before the other pages of
+/// its folder, and the rest in the order of their paths.
+fn pages(archive: &ZipArchive<Cursor<&[u8]>>) -> Vec<(String, bool)> {
+    let mut found: Vec<String> = (0..archive.len())
+        .filter_map(|index| {
+            archive
+                .name_for_index(index)?
+                .ok()
+                .map(std::borrow::Cow::into_owned)
+        })
+        .filter(|name| !name.ends_with('/'))
+        .filter(|name| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".html") || name.ends_with(".htm") || name.ends_with(".xhtml")
+        })
+        .collect();
+    found.sort_by_key(|name| {
+        let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+        let index = !file.eq_ignore_ascii_case("index.html");
+        (folder.to_owned(), index, file.to_owned())
+    });
+    found.into_iter().map(|name| (name, false)).collect()
+}
+
 /// A value with `&amp;` and the like written out.
 fn plain(value: &str) -> String {
     escape::unescape_with(value, escape::resolve_html5_entity)
@@ -358,6 +391,7 @@ struct Writer {
 pub fn chapter(file: &str) -> Chapter {
     let body = file.trim_start_matches('\u{feff}');
     let skipped = file.len() - body.len();
+    let body = &without_scripts(body);
     let mut reader = Reader::from_str(body);
     let config = reader.config_mut();
     config.expand_empty_elements = true;
@@ -416,6 +450,35 @@ pub fn chapter(file: &str) -> Chapter {
         page: writer.page,
         gaps,
     }
+}
+
+/// The file with what its scripts and styles hold made into spaces, so that a `<` in them is not
+/// taken for markup. Every other byte stays where it was.
+fn without_scripts(file: &str) -> String {
+    let mut bytes = file.as_bytes().to_vec();
+    let lower = file.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some((name, start)) = ["<script", "<style"]
+        .iter()
+        .filter_map(|name| Some((*name, from + lower[from..].find(name)?)))
+        .min_by_key(|(_, start)| *start)
+    {
+        let Some(open) = lower[start..].find('>').map(|end| start + end + 1) else {
+            break;
+        };
+        let close = format!("</{}", &name[1..]);
+        let end = lower[open..]
+            .find(&close)
+            .map_or(lower.len(), |end| open + end);
+        for byte in &mut bytes[open..end] {
+            // A byte in the middle of a letter is left alone, so that the text stays UTF-8.
+            if byte.is_ascii() && !byte.is_ascii_whitespace() {
+                *byte = b' ';
+            }
+        }
+        from = end;
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| file.to_owned())
 }
 
 impl Writer {

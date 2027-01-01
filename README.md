@@ -34,7 +34,7 @@ If a recorded commit no longer matches, Leopold prints both and keeps the record
 
 ## Add a book
 
-A book in PDF or EPUB is a source with one field. It is a web address, which may hold `{version}`, or an ISBN:
+A book in PDF or EPUB, or a zip of web pages, is a source with one field. It is a web address, which may hold `{version}`, or an ISBN:
 
 ```toml
 [[source]]
@@ -45,6 +45,9 @@ file = "https://www.gutenberg.org/cache/epub/37134/pg37134-images-3.epub"
 
 [[source]]
 file = "isbn:9781484200773"
+
+[[source]]
+file = "https://sqlite.org/2026/sqlite-doc-3550000.zip"
 ```
 
 An ISBN has no address, so tell git where your copy is. Leopold reads it there and never saves the path:
@@ -58,6 +61,7 @@ git config --local url."/path/to/book.epub".insteadOf "isbn:9781484200773"
 - A book that needs a password or does not allow copying is refused. So is an EPUB with copy protection.
 - Some sites make their EPUB files again from time to time, such as Project Gutenberg. Keep the file you built from, because a new one has another SHA-256.
 - For a Kindle book, convert it to EPUB first.
+- A zip of web pages, such as the docs SQLite offers for download, is read page by page. Each folder's `index.html` comes first, and scripts and styles are left out. SQLite puts the year in the address, so copy the address of the version you build from its download page.
 - A PDF or EPUB inside a repository needs no source. It is read with the rest.
 - Downloads need the `curl` program.
 
