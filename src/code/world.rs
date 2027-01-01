@@ -618,8 +618,9 @@ fn chains<'t>(code: &'t str, tokens: &[Token], language: Language, quiet: &[At])
         if before.ends_with('$') || word.starts_with(|c: char| c.is_ascii_digit()) {
             continue;
         }
-        // `name:` is the key of a value.
-        if code[token.at[1]..].starts_with(':') && !code[token.at[1]..].starts_with("::") {
+        // `name:` is the key of a value. In Python it may also end the first line of a block.
+        let keyed = language != Language::Python;
+        if keyed && code[token.at[1]..].starts_with(':') && !code[token.at[1]..].starts_with("::") {
             continue;
         }
         found.push(vec![(word, token.at)]);
