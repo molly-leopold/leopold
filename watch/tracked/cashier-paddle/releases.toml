@@ -1,0 +1,9 @@
+[[release]]
+version = "2.8.1"
+repo = "https://github.com/laravel/cashier-paddle"
+commit = "5bc8b16a94cc3359e874a6025b762e1345cf46cf"
+
+[[release]]
+version = "2.8.1"
+repo = "https://github.com/laravel/docs"
+commit = "90cead6181b4af2623432dc0ad7cb2340d40fe38"
