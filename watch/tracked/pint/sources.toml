@@ -1,0 +1,9 @@
+[[source]]
+repo = "https://github.com/laravel/pint"
+path = ["app"]
+tag = "v{version}"
+
+[[source]]
+repo = "https://github.com/laravel/docs"
+path = "pint.md"
+branch = "13.x"
