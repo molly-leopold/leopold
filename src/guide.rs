@@ -391,8 +391,9 @@ fn code_paths(composer: Option<&str>, files: &[String]) -> Vec<String> {
     if !paths.is_empty() {
         return paths;
     }
-    // A Go module is named by this file, so what is read has to hold it.
-    if names.contains(&"go.mod") {
+    // These files name a package of Go, Rust or JavaScript, so what is read has to hold them.
+    let named = ["go.mod", "Cargo.toml", "package.json"];
+    if named.iter().any(|name| names.contains(name)) {
         return vec![".".to_owned()];
     }
     let usual = ["src", "app"].map(str::to_owned);

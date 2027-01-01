@@ -14,12 +14,15 @@ use crate::text::At;
 
 const ENDS: [&str; 8] = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 
+/// A way into a package, such as `form` in `@inertiajs/core/form`, and the files that it may lead to.
+type Way = (String, Vec<String>);
+
 /// The files and packages of each source.
 #[derive(Debug, Default)]
 pub struct Packages {
     files: HashSet<(String, String)>,
     /// By the folder that holds `package.json`: the name, and what each way in leads to.
-    packages: BTreeMap<(String, String), (String, Vec<(String, Vec<String>)>)>,
+    packages: BTreeMap<(String, String), (String, Vec<Way>)>,
 }
 
 /// True when a file is for people. Files that tools make have very long lines.
@@ -56,7 +59,7 @@ impl Packages {
         let Some(name) = manifest["name"].as_str().filter(|n| !n.is_empty()) else {
             return;
         };
-        let mut ways: Vec<(String, Vec<String>)> = Vec::new();
+        let mut ways: Vec<Way> = Vec::new();
         let mut main = Vec::new();
         for key in ["source", "module", "main", "types", "typings"] {
             files_in(&manifest[key], &mut main);
@@ -755,7 +758,7 @@ impl<'t> Reader<'t> {
         public: bool,
         space: &Path,
     ) -> usize {
-        let owner = Owner::Module([&[self.module.clone()], &space[..]].concat());
+        let owner = Owner::Module([std::slice::from_ref(&self.module), space].concat());
         self.push(name, kind, whole, public, owner)
     }
 
