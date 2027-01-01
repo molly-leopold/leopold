@@ -7,7 +7,7 @@ use html5gum::{DefaultEmitter, StartTag, Token, Tokenizer};
 use quick_xml::escape;
 
 use crate::epub::{self, Chapter, Element, Writer};
-use crate::markdown::Declared;
+use crate::markdown::{Code, Declared};
 use crate::text::At;
 
 /// What counts as the text of one page.
@@ -208,9 +208,12 @@ pub fn links(file: &str) -> (Option<String>, Vec<String>) {
     (base, links)
 }
 
-/// True when a block of code is PHP, or nothing says what it is. `around` is what holds the block,
-/// from the inside out.
-pub(crate) fn php<'a>(block: &'a Element, around: impl Iterator<Item = &'a Element>) -> bool {
+/// What a block of code is in, when Leopold reads the language. `around` is what holds the block, from
+/// the inside out.
+pub(crate) fn code<'a>(
+    block: &'a Element,
+    around: impl Iterator<Item = &'a Element>,
+) -> Option<Code> {
     for (i, element) in std::iter::once(block).chain(around).take(4).enumerate() {
         for (key, value) in &element.values {
             let named = matches!(
@@ -225,19 +228,19 @@ pub(crate) fn php<'a>(block: &'a Element, around: impl Iterator<Item = &'a Eleme
                 let manual = (i < 2).then(|| word.strip_suffix("code")).flatten();
                 if let Some(language) = language.or(manual).or(named.then_some(word)) {
                     if !language.is_empty() {
-                        return matches!(
-                            language.to_lowercase().as_str(),
-                            "php" | "blade" | "text-html-php"
-                        );
+                        return match language.to_lowercase().as_str() {
+                            "text-html-php" => Some(Code::Php),
+                            language => Code::of_label(language),
+                        };
                     }
                 }
                 if matches!(word, "cdata" | "screen") {
-                    return false;
+                    return None;
                 }
             }
         }
     }
-    true
+    Some(Code::Any)
 }
 
 /// Notes what a part of the PHP manual declares. `around` is what holds the part.

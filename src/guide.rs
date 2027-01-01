@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::code::Language;
 use crate::commands;
 use crate::git::{self, Refs};
 use crate::issue;
@@ -151,10 +152,13 @@ fn repository(input: &mut impl BufRead) -> Result<Plan, String> {
     println!("Looking at its files...");
     let commit = &refs.tags[&model::expand(&tag, &version)];
     let (files, composer) = git::peek(&code, commit, "composer.json")?;
-    if !files.iter().any(|f| has_ending(f, &["php"])) {
+    if !files
+        .iter()
+        .any(|f| has_ending(f, &["php"]) || Language::of_file(f).is_some())
+    {
         println!(
-            "Leopold reads only PHP code so far, and this repository has none. The graph will hold its \
-             documentation and no code."
+            "Leopold does not read the language of this code yet. The graph will hold its documentation, \
+             and the code as plain text."
         );
     }
     let usual = code_paths(composer.as_deref(), &files);
@@ -191,11 +195,14 @@ fn repository(input: &mut impl BufRead) -> Result<Plan, String> {
     let mut after = String::new();
     let mut copy = None;
     match choose(input, "Where is the documentation?", &options, usual)? {
+        // The whole repository is read already.
+        0 if read.iter().any(String::is_empty) => {}
         0 => read.extend(ask_docs(input, &within, &files)?),
         1 => {
             let usual = beside.as_ref().map(|(address, _)| &**address);
             let (address, refs) = reachable(input, "Address of the documentation", usual)?;
             if address.eq_ignore_ascii_case(&code) {
+                // `outer` drops this again when the whole repository is read.
                 read.extend(ask_docs(input, &within, &files)?);
             } else {
                 after = apart_source(input, &code, &version, &address, &refs)?;
@@ -376,6 +383,10 @@ fn code_paths(composer: Option<&str>, files: &[String]) -> Vec<String> {
         .collect();
     if !paths.is_empty() {
         return paths;
+    }
+    // A Go module is named by this file, so what is read has to hold it.
+    if names.contains(&"go.mod") {
+        return vec![".".to_owned()];
     }
     let usual = ["src", "app"].map(str::to_owned);
     vec![usual
@@ -865,6 +876,10 @@ mod tests {
         assert_eq!(code_paths(Some(composer), &files), ["src", "functions.php"]);
         assert_eq!(code_paths(None, &files), ["src"]);
         assert_eq!(code_paths(Some("[]"), &files[2..]), ["."]);
+        assert_eq!(
+            code_paths(None, &["go.mod", "src/a.go"].map(str::to_owned)),
+            ["."]
+        );
         assert_eq!(docs_paths(&files), [README]);
 
         let paths = [

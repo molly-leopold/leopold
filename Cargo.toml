@@ -19,5 +19,6 @@ sha2 = "0.11.3"
 tar = { version = "0.4.46", default-features = false }
 toml = "0.8"
 tree-sitter = { version = "=0.27.3", default-features = false, features = ["std"] }
+tree-sitter-go = "=0.25.0"
 tree-sitter-php = { version = "=0.26.0", default-features = false }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
