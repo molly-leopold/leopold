@@ -1,6 +1,6 @@
 //! Calls to the `git` program. Each takes text that [`crate::model`] has already checked.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -145,7 +145,8 @@ pub fn location(project: &Path, address: &str) -> Result<String, String> {
 pub struct Refs {
     /// The commit of each tag.
     pub tags: BTreeMap<String, String>,
-    pub branches: BTreeSet<String>,
+    /// The newest commit of each branch.
+    pub branches: BTreeMap<String, String>,
     /// The branch that a copy starts on.
     pub main: Option<String>,
 }
@@ -163,7 +164,7 @@ pub fn refs(address: &str) -> Result<Refs, String> {
                 refs.main = Some(branch.to_owned());
             }
         } else if let Some(branch) = name.strip_prefix("refs/heads/") {
-            refs.branches.insert(branch.to_owned());
+            refs.branches.insert(branch.to_owned(), id.to_owned());
         } else if let Some(tag) = name.strip_prefix("refs/tags/") {
             // A signed or annotated tag is listed twice. The second line has the commit.
             let tag = tag.strip_suffix("^{}").unwrap_or(tag);
@@ -173,32 +174,38 @@ pub fn refs(address: &str) -> Result<Refs, String> {
     Ok(refs)
 }
 
-/// The path of every file in a commit. Uses a store that is removed again.
+/// The path of every file in a commit, and the text of `file` when it is one of them. Uses a store that
+/// is removed again.
 ///
 /// # Errors
 /// When the commit cannot be obtained.
-pub fn names(address: &str, commit: &str) -> Result<Vec<String>, String> {
-    let store = std::env::temp_dir().join(format!("leopold-names-{}", std::process::id()));
+pub fn peek(
+    address: &str,
+    commit: &str,
+    file: &str,
+) -> Result<(Vec<String>, Option<String>), String> {
+    let store = std::env::temp_dir().join(format!("leopold-peek-{}", std::process::id()));
     let read = || {
         let store = bare(Path::new("."), store.clone())?;
+        // Git gets a file that was left out when it is asked for, but only from a remote with a name.
+        run(&store, &["remote", "add", "--", "origin", address])?;
+        let fetch = ["fetch", "--quiet", "--no-tags", "--depth=1"];
         run(
             &store,
-            &[
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--depth=1",
-                "--filter=blob:none",
-                "--",
-                address,
-                commit,
-            ],
+            &[&fetch[..], &["--filter=blob:none", "origin", commit]].concat(),
         )?;
-        run(&store, &["ls-tree", "-r", "-z", "--name-only", commit])
+        let list = run(&store, &["ls-tree", "-r", "-z", "--name-only", commit])?;
+        let names: Vec<String> = list.split_terminator('\0').map(str::to_owned).collect();
+        let text = names
+            .iter()
+            .any(|n| n == file)
+            .then(|| run(&store, &["show", &format!("{commit}:{file}")]))
+            .transpose()?;
+        Ok((names, text))
     };
-    let text = read();
+    let found = read();
     let _ = std::fs::remove_dir_all(&store);
-    Ok(text?.split_terminator('\0').map(str::to_owned).collect())
+    found
 }
 
 /// Makes git read an address from a file on this machine. The setting is never committed.

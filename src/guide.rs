@@ -3,9 +3,12 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use crate::commands::{self, New};
+use serde_json::Value;
+
+use crate::commands;
 use crate::git::{self, Refs};
-use crate::{issue, model};
+use crate::issue;
+use crate::model::{self, Paths};
 
 /// How projects usually tag their releases.
 const TAGS: [&str; 2] = ["v{version}", "{version}"];
@@ -19,6 +22,20 @@ const BRANCHES: [&str; 5] = [
 ];
 /// Names of repositories that say nothing about the project. Its owner does.
 const GENERIC: [&str; 3] = ["framework", "core", "src"];
+const README: &str = "README.md";
+/// Packages of Laravel whose page in its documentation has another name. An empty one has no page:
+/// `helpers.md` is about the helpers of the framework.
+const PAGES: [(&str, &str); 9] = [
+    ("cashier-stripe", "billing"),
+    ("cashier", "billing"),
+    ("ai", "ai-sdk"),
+    ("tinker", "artisan"),
+    ("pail", "logging"),
+    ("slack-notification-channel", "notifications"),
+    ("vonage-notification-channel", "notifications"),
+    ("workos", "starter-kits"),
+    ("helpers", ""),
+];
 const NO_SITES: &str = "Leopold cannot read documentation websites yet.";
 
 /// What the answers add up to.
@@ -111,111 +128,67 @@ fn repository(input: &mut impl BufRead) -> Result<Plan, String> {
         }
     })?;
     println!("Looking at its files...");
-    let files = git::names(&code, &refs.tags[&model::expand(&tag, &version)])?;
+    let commit = &refs.tags[&model::expand(&tag, &version)];
+    let (files, composer) = git::peek(&code, commit, "composer.json")?;
     if !files.iter().any(|f| has_ending(f, &["php"])) {
         println!(
             "Leopold reads only PHP code so far, and this repository has none. The graph will hold its \
              documentation and no code."
         );
     }
+    let usual = code_paths(composer.as_deref(), &files);
+    let mut read = ask_paths(input, "Folders and files of the code", &usual, &files)?;
 
-    let mut new = New {
-        tag: &tag,
-        ..New::of(&code)
-    };
-    let mut book = None;
-    let mut docs = None;
-    let within = docs_folder(&files);
-    let beside = if within.is_some() {
-        None
+    let within = docs_paths(&files);
+    let folder = within.iter().any(|p| p != README);
+    let beside = if folder { None } else { docs_beside(&code) };
+    let found = |what: &str| format!(" (found {what})");
+    let inside = if within.is_empty() {
+        String::new()
     } else {
-        docs_repository(&code)
+        found(&within.join(", "))
     };
-    let inside = within.map_or_else(
-        || "In the same repository".to_owned(),
-        |folder| format!("In the same repository (found {folder}/)"),
-    );
-    let apart = beside.as_deref().map_or_else(
-        || "In another GitHub repository".to_owned(),
-        |found| format!("In another GitHub repository (found {found})"),
-    );
-    let usual = match (within, &beside) {
-        (Some(_), _) => 0,
-        (None, Some(_)) => 1,
-        (None, None) => 3,
-    };
+    let apart = beside.as_ref().map_or_else(String::new, |(address, page)| {
+        found(
+            &page
+                .as_ref()
+                .map_or_else(|| address.clone(), |page| format!("{page} in {address}")),
+        )
+    });
     let options = [
-        &*inside,
-        &*apart,
+        &*format!("In the same repository{inside}"),
+        &*format!("In another GitHub repository{apart}"),
         "In a PDF or EPUB book",
         "There is none to add",
     ];
-    let mut all = false;
+    let usual = match (&beside, within.is_empty()) {
+        (Some(_), _) => 1,
+        (None, false) => 0,
+        (None, true) => 3,
+    };
+    let mut after = String::new();
+    let mut copy = None;
     match choose(input, "Where is the documentation?", &options, usual)? {
-        0 => all = true,
+        0 => read.extend(ask_docs(input, &within, &files)?),
         1 => {
-            let (address, refs) =
-                reachable(input, "Address of the documentation", beside.as_deref())?;
+            let usual = beside.as_ref().map(|(address, _)| &**address);
+            let (address, refs) = reachable(input, "Address of the documentation", usual)?;
             if address.eq_ignore_ascii_case(&code) {
-                all = true;
+                read.extend(ask_docs(input, &within, &files)?);
             } else {
-                let usual = docs_branch(&refs, &version, same_versions(&code, &address));
-                let question = format!(
-                    "Branch that goes with {version} ({{major}} stands for its first number)"
-                );
-                let branch = ask(input, &question, usual.as_deref(), |text| {
-                    let branch = model::expand(text, &version);
-                    if refs.branches.contains(&branch) {
-                        Ok(text.to_owned())
-                    } else {
-                        Err(format!("There is no branch named {branch}."))
-                    }
-                })?;
-                docs = Some((address, branch));
+                after = apart_source(input, &code, &version, &address, &refs)?;
             }
         }
-        2 => book = Some(ask_book(input)?),
+        2 => {
+            let book = ask_book(input)?;
+            after = commands::book_source(&book.address);
+            copy = book.copy.map(|file| (book.address, file));
+        }
         _ => {}
     }
-    let path;
-    if all {
-        println!(
-            "Leopold will read the whole repository, which holds the code and the documentation."
-        );
-        new.path = ".";
-    } else {
-        let usual = ["src/", "app/"]
-            .into_iter()
-            .find(|folder| files.iter().any(|f| f.starts_with(folder)))
-            .map_or(".", |folder| folder.trim_end_matches('/'));
-        path = ask(
-            input,
-            "Folder that holds the code (. for all of it)",
-            Some(usual),
-            |text| {
-                let folder = model::folder(text)?;
-                if folder.is_empty() {
-                    return Ok(".".to_owned());
-                }
-                let inside = format!("{folder}/");
-                if files.iter().any(|f| f.starts_with(&inside)) {
-                    Ok(folder)
-                } else {
-                    Err(format!("The repository has no folder {folder}."))
-                }
-            },
-        )?;
-        new.path = &path;
-    }
-    if let Some((address, branch)) = &docs {
-        new.docs = Some(address);
-        new.branch = branch;
-    }
-    let mut sources = new.sources();
-    let mut copy = None;
-    if let Some(book) = book {
-        sources = format!("{sources}\n{}", commands::book_source(&book.address));
-        copy = book.copy.map(|file| (book.address, file));
+    let mut sources = commands::repository_source(&code, &list(read), "tag", &tag);
+    if !after.is_empty() {
+        sources = format!("{sources}\n{after}");
     }
     Ok(Plan {
         name: ask_name(input, usual_name(&code))?,
@@ -223,6 +196,152 @@ fn repository(input: &mut impl BufRead) -> Result<Plan, String> {
         sources,
         copy,
     })
+}
+
+/// Asks what to read of a repository that holds only documentation, and gives its entry in
+/// `sources.toml`.
+fn apart_source(
+    input: &mut impl BufRead,
+    code: &str,
+    version: &str,
+    address: &str,
+    refs: &Refs,
+) -> Result<String, String> {
+    let usual = docs_branch(refs, version, same_versions(code, address));
+    let question =
+        format!("Branch that goes with {version} ({{major}} stands for its first number)");
+    let branch = ask(input, &question, usual.as_deref(), |text| {
+        let branch = model::expand(text, version);
+        if refs.branches.contains_key(&branch) {
+            Ok(text.to_owned())
+        } else {
+            Err(format!("There is no branch named {branch}."))
+        }
+    })?;
+    let commit = &refs.branches[&model::expand(&branch, version)];
+    let (files, _) = git::peek(address, commit, "")?;
+    let page = page(code, address, &files).unwrap_or_else(|| ".".to_owned());
+    let read = ask_docs(input, &[page], &files)?;
+    Ok(commands::repository_source(
+        address,
+        &list(read),
+        "branch",
+        &branch,
+    ))
+}
+
+fn ask_docs(
+    input: &mut impl BufRead,
+    usual: &[String],
+    files: &[String],
+) -> Result<Vec<String>, String> {
+    ask_paths(
+        input,
+        "Folders and files of the documentation",
+        usual,
+        files,
+    )
+}
+
+/// Asks for one path or more in a repository that has these files.
+fn ask_paths(
+    input: &mut impl BufRead,
+    question: &str,
+    usual: &[String],
+    files: &[String],
+) -> Result<Vec<String>, String> {
+    let question = format!("{question}, with commas between them (. for everything)");
+    let usual = Some(usual.join(", ")).filter(|u| !u.is_empty());
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    ask(input, &question, usual.as_deref(), |text| {
+        let paths = text
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(model::folder)
+            .collect::<Result<Vec<_>, _>>()?;
+        if paths.is_empty() {
+            return Err("Give at least one folder or file.".to_owned());
+        }
+        Paths::Many(paths.clone()).pick(&files)?;
+        Ok(paths)
+    })
+}
+
+/// A list of paths as `sources.toml` holds it. It is a list even for one path, so that the names in the
+/// graph stay the same when another is added. What is inside another path is left out.
+fn list(paths: Vec<String>) -> toml::Value {
+    let mut kept: Vec<String> = Vec::new();
+    for path in outer(paths) {
+        kept.push(if path.is_empty() {
+            ".".to_owned()
+        } else {
+            path
+        });
+    }
+    kept.into()
+}
+
+/// The paths that are not the same as another or inside it. The whole repository is an empty path.
+fn outer(paths: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    let holds = |outer: &str, inner: &str| {
+        outer.is_empty()
+            || inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    for path in paths {
+        if !kept.iter().any(|k| holds(k, &path)) {
+            kept.retain(|k| !holds(&path, k));
+            kept.push(path);
+        }
+    }
+    kept
+}
+
+/// The code of a PHP package, as its `composer.json` tells where classes and functions are. Without
+/// one, the folder that usually holds the code.
+fn code_paths(composer: Option<&str>, files: &[String]) -> Vec<String> {
+    let names: Vec<&str> = files.iter().map(String::as_str).collect();
+    let there = |path: &String| Paths::Many(vec![path.clone()]).pick(&names).is_ok();
+    let about: Value = composer
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default();
+    let mut paths = Vec::new();
+    for kind in ["psr-4", "psr-0", "classmap", "files"] {
+        texts(&about["autoload"][kind], &mut paths);
+    }
+    let paths = paths
+        .iter()
+        .filter_map(|p| match p.as_str() {
+            "" => Some(String::new()),
+            path => model::folder(path).ok(),
+        })
+        .filter(there)
+        .collect();
+    let paths: Vec<String> = outer(paths)
+        .into_iter()
+        .map(|p| if p.is_empty() { ".".to_owned() } else { p })
+        .collect();
+    if !paths.is_empty() {
+        return paths;
+    }
+    let usual = ["src", "app"].map(str::to_owned);
+    vec![usual
+        .into_iter()
+        .find(there)
+        .unwrap_or_else(|| ".".to_owned())]
+}
+
+/// Every text in a value, however deep.
+fn texts(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) => found.push(text.clone()),
+        Value::Array(all) => all.iter().for_each(|v| texts(v, found)),
+        Value::Object(all) => all.values().for_each(|v| texts(v, found)),
+        _ => {}
+    }
 }
 
 fn lone_book(input: &mut impl BufRead) -> Result<Plan, String> {
@@ -394,15 +513,25 @@ fn numbers(version: &str) -> Vec<u64> {
     version.split('.').filter_map(|n| n.parse().ok()).collect()
 }
 
-/// The folder at the top of a repository that holds its documentation.
-fn docs_folder(files: &[String]) -> Option<&'static str> {
-    ["docs", "doc", "documentation"].into_iter().find(|folder| {
-        files.iter().any(|f| {
-            f.strip_prefix(folder)
-                .is_some_and(|rest| rest.starts_with('/'))
-                && has_ending(f, &["md", "pdf", "epub"])
-        })
-    })
+/// The documentation in the repository of the code: its folders, or else its README.
+fn docs_paths(files: &[String]) -> Vec<String> {
+    let names: Vec<&str> = files.iter().map(String::as_str).collect();
+    let has_pages = |path: &&str| {
+        Paths::Many(vec![(*path).to_owned()])
+            .pick(&names)
+            .is_ok_and(|found| {
+                found
+                    .iter()
+                    .any(|(_, f)| has_ending(f, &["md", "pdf", "epub"]))
+            })
+    };
+    let top = ["docs", "doc", "documentation"].into_iter().find(has_pages);
+    let packages = Some("packages/*/docs").filter(has_pages);
+    let found: Vec<String> = top.into_iter().chain(packages).map(str::to_owned).collect();
+    if found.is_empty() && names.contains(&README) {
+        return vec![README.to_owned()];
+    }
+    found
 }
 
 fn has_ending(file: &str, endings: &[&str]) -> bool {
@@ -411,12 +540,37 @@ fn has_ending(file: &str, endings: &[&str]) -> bool {
         .is_some_and(|e| endings.iter().any(|wanted| e.eq_ignore_ascii_case(wanted)))
 }
 
-/// A repository of the same owner that usually holds the documentation, when there is one.
-fn docs_repository(code: &str) -> Option<String> {
+/// A repository of the same owner that holds the documentation, when there is one, and the page in it
+/// that is about this code when only that page is.
+fn docs_beside(code: &str) -> Option<(String, Option<String>)> {
     let (owner, _) = code.rsplit_once('/')?;
-    [format!("{owner}/docs"), format!("{code}-docs")]
+    let (address, refs) = [format!("{owner}/docs"), format!("{code}-docs")]
         .into_iter()
-        .find(|address| address != code && git::refs(address).is_ok())
+        .filter(|address| address != code)
+        .find_map(|address| git::refs(&address).ok().map(|refs| (address, refs)))?;
+    if same_versions(code, &address) {
+        return Some((address, None));
+    }
+    let (files, _) = git::peek(&address, refs.branches.get(refs.main.as_ref()?)?, "").ok()?;
+    let page = page(code, &address, &files)?;
+    Some((address, Some(page)))
+}
+
+/// The page about a package in the documentation of its owner's main project.
+fn page(code: &str, docs: &str, files: &[String]) -> Option<String> {
+    if same_versions(code, docs) {
+        return None;
+    }
+    let (_, name) = issue::owner_and_name(issue::slug(code)?).ok()?;
+    let name = name.to_ascii_lowercase();
+    let odd = PAGES.iter().find(|(package, _)| {
+        docs.eq_ignore_ascii_case("https://github.com/laravel/docs") && *package == name
+    });
+    let page = match odd {
+        Some((_, page)) => format!("{page}.md"),
+        None => format!("{name}.md"),
+    };
+    files.contains(&page).then_some(page)
 }
 
 /// True when the branches of the documentation follow the versions of this code. The documentation of
@@ -437,7 +591,7 @@ fn docs_branch(refs: &Refs, version: &str, follows: bool) -> Option<String> {
     BRANCHES
         .iter()
         .filter(|_| follows)
-        .find(|pattern| refs.branches.contains(&model::expand(pattern, version)))
+        .find(|pattern| refs.branches.contains_key(&model::expand(pattern, version)))
         .map(|pattern| (*pattern).to_owned())
         .or_else(|| refs.main.clone())
 }
@@ -524,7 +678,10 @@ mod tests {
                 .iter()
                 .map(|t| ((*t).to_owned(), String::new()))
                 .collect(),
-            branches: branches.iter().map(|b| (*b).to_owned()).collect(),
+            branches: branches
+                .iter()
+                .map(|b| ((*b).to_owned(), String::new()))
+                .collect(),
             main: Some("main".to_owned()),
         }
     }
@@ -597,5 +754,32 @@ mod tests {
         );
         assert!(book_address("https://example.com/a.epub").is_ok());
         assert!(book_address("~/a.pdf").is_err());
+    }
+
+    #[test]
+    fn the_code_is_where_composer_says() {
+        let files =
+            ["src/a.php", "src/helpers.php", "functions.php", "README.md"].map(str::to_owned);
+        let composer = r#"{"autoload": {"psr-4": {"A\\": "src/", "B\\": ["src/b/", "gone/"]},
+                           "files": ["src/helpers.php", "functions.php"]},
+                           "autoload-dev": {"psr-4": {"T\\": "tests/"}}}"#;
+        assert_eq!(code_paths(Some(composer), &files), ["src", "functions.php"]);
+        assert_eq!(code_paths(None, &files), ["src"]);
+        assert_eq!(code_paths(Some("[]"), &files[2..]), ["."]);
+        assert_eq!(docs_paths(&files), [README]);
+    }
+
+    #[test]
+    fn a_package_has_one_page_in_the_documentation_of_its_owner() {
+        let files = ["horizon.md", "billing.md", "helpers.md"].map(str::to_owned);
+        let found = |name| {
+            let code = format!("https://github.com/laravel/{name}");
+            page(&code, "https://github.com/laravel/docs", &files)
+        };
+        assert_eq!(found("horizon").as_deref(), Some("horizon.md"));
+        assert_eq!(found("cashier-stripe").as_deref(), Some("billing.md"));
+        for none in ["framework", "helpers", "pint"] {
+            assert_eq!(found(none), None, "{none}");
+        }
     }
 }

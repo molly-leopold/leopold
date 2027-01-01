@@ -36,18 +36,24 @@ def start(project, version):
     code = next(s for s in sources if "tag" in s)
     docs = next((s for s in sources if "branch" in s), None)
     command = ["leopold", "new", project, code["repo"]]
-    options = [("--path", code["path"], "src"), ("--tag", code["tag"], "v{version}")]
+    options = [("--tag", code["tag"], "v{version}")]
+    # A list of paths does not fit in an option.
+    fits = all(isinstance(s["path"], str) for s in (code, docs) if s)
+    if fits:
+        options.append(("--path", code["path"], "src"))
     if docs:
         command.append(docs["repo"])
-        options += [("--docs-path", docs["path"], "."), ("--branch", docs["branch"], "{major}.x")]
+        options.append(("--branch", docs["branch"], "{major}.x"))
+        if fits:
+            options.append(("--docs-path", docs["path"], "."))
     for option, value, usual in options:
         if value != usual:
             command += [option, value]
     made = f"```\n{shlex.join(command)}\n```\n\n"
-    if len(sources) > (2 if docs else 1):
+    if not fits or len(sources) > (2 if docs else 1):
         listed = f"https://github.com/{github.repository()}/blob/main/watch/tracked/{project}/sources.toml"
         made += (
-            f"This project has more sources. Replace the `sources.toml` in the new folder with "
+            f"This project also reads other things. Replace the `sources.toml` in the new folder with "
             f"[the tracked one]({listed}).\n\n"
         )
     return (

@@ -29,25 +29,19 @@ pub struct New<'a> {
 }
 
 impl<'a> New<'a> {
-    /// Code without documentation, with the usual rules.
-    #[must_use]
-    pub fn of(code: &'a str) -> Self {
-        New {
-            code,
-            path: "src",
-            tag: "v{version}",
-            docs: None,
-            docs_path: ".",
-            branch: "{major}.x",
-        }
-    }
-
     /// Reads the code's address, the documentation's address when there is one, and the options.
     ///
     /// # Errors
     /// When an option is unknown or has no value, or the addresses are not one or two.
     pub fn read(args: &[&'a str]) -> Result<Self, String> {
-        let mut new = New::of("");
+        let mut new = New {
+            code: "",
+            path: "src",
+            tag: "v{version}",
+            docs: None,
+            docs_path: ".",
+            branch: "{major}.x",
+        };
         let mut addresses = Vec::new();
         let mut rest = args.iter();
         while let Some(&arg) = rest.next() {
@@ -75,25 +69,20 @@ impl<'a> New<'a> {
     }
 
     /// The `sources.toml` of the new project.
-    #[must_use]
-    pub fn sources(&self) -> String {
-        let source = |repo, path, rule, pattern| {
-            format!(
-                "[[source]]\nrepo = {}\npath = {}\n{rule} = {}\n",
-                quoted(repo),
-                quoted(path),
-                quoted(pattern)
-            )
-        };
-        let code = source(self.code, self.path, "tag", self.tag);
+    fn sources(&self) -> String {
+        let code = repository_source(self.code, &self.path.into(), "tag", self.tag);
         match self.docs {
             Some(docs) => {
-                let docs = source(docs, self.docs_path, "branch", self.branch);
+                let docs = repository_source(docs, &self.docs_path.into(), "branch", self.branch);
                 format!("{code}\n{docs}")
             }
             None => code,
         }
     }
+}
+
+fn quoted(text: &str) -> String {
+    toml::Value::String(text.to_owned()).to_string()
 }
 
 /// True for a name such as `laravel`, and false for a path or a web address.
@@ -131,8 +120,15 @@ fn lines(paths: &[PathBuf]) -> String {
         .collect()
 }
 
-fn quoted(text: &str) -> String {
-    toml::Value::String(text.to_owned()).to_string()
+/// The entry of a repository in `sources.toml`. `path` is one path or a list, and `rule` is `tag` or
+/// `branch`.
+#[must_use]
+pub fn repository_source(repo: &str, path: &toml::Value, rule: &str, pattern: &str) -> String {
+    format!(
+        "[[source]]\nrepo = {}\npath = {path}\n{rule} = {}\n",
+        quoted(repo),
+        quoted(pattern)
+    )
 }
 
 /// The entry of a book in `sources.toml`.

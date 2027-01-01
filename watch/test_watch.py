@@ -113,9 +113,13 @@ class Issues(unittest.TestCase):
                 file.write_text(text)
                 said = issues.start("a", "1.0")
                 self.assertIn(command, said)
-                self.assertNotIn("more sources", said)
+                self.assertNotIn("other things", said)
             file.write_text(code + '[[source]]\nfile = "isbn:1"\n')
-            self.assertIn("more sources", issues.start("a", "1.0"))
+            self.assertIn("other things", issues.start("a", "1.0"))
+            file.write_text(code.replace('"src"', '["src", "docs"]'))
+            said = issues.start("a", "1.0")
+            self.assertIn(f"leopold new a {REPO}\n", said)
+            self.assertIn("other things", said)
 
 
 class Api(unittest.TestCase):
