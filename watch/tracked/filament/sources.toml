@@ -1,0 +1,4 @@
+[[source]]
+repo = "https://github.com/filamentphp/filament"
+path = ["packages/*/src", "packages/*/docs", "packages/*/README.md", "docs"]
+tag = "v{version}"

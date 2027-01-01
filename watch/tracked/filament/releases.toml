@@ -1,0 +1,4 @@
+[[release]]
+version = "5.12.7"
+repo = "https://github.com/filamentphp/filament"
+commit = "67aa040376826cb34ff627a16a54352d95050eee"
