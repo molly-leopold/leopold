@@ -36,7 +36,7 @@ const PAGES: [(&str, &str); 9] = [
     ("workos", "starter-kits"),
     ("helpers", ""),
 ];
-const NO_SITES: &str = "Leopold cannot read documentation websites yet.";
+const SITES: &str = "A documentation website is another choice. Press Ctrl+C to start again.";
 
 /// What the answers add up to.
 #[derive(Default)]
@@ -48,9 +48,18 @@ struct Plan {
     copy: Option<(String, PathBuf)>,
 }
 
-struct Book {
+/// A source that is not a repository: a book or a website.
+struct Outside {
     address: String,
+    /// True for a live website, and false for a file.
+    site: bool,
     copy: Option<PathBuf>,
+}
+
+impl Outside {
+    fn source(&self) -> String {
+        commands::outside_source(if self.site { "site" } else { "file" }, &self.address)
+    }
 }
 
 /// Asks for a project, then makes it, builds its graph and publishes it when the person agrees.
@@ -65,11 +74,22 @@ pub fn add(input: &mut impl BufRead) -> Result<(), String> {
     let plan = match choose(
         input,
         "What do you want to add?",
-        &["A GitHub repository", "A PDF or EPUB book"],
+        &[
+            "A GitHub repository",
+            "A PDF or EPUB book",
+            "A documentation website",
+        ],
         0,
     )? {
         0 => repository(input)?,
-        _ => lone_book(input)?,
+        1 => {
+            let book = ask_book(input)?;
+            alone(input, book)?
+        }
+        _ => {
+            let site = ask_site(input)?;
+            alone(input, site)?
+        }
     };
     println!("\n{}", plan.sources.trim_end());
     if !yes(
@@ -88,15 +108,16 @@ fn run(input: &mut impl BufRead, plan: &Plan) -> Result<(), String> {
     let folder = commands::start(name, &plan.sources)?;
     let later = |steps: &str| {
         let steps = steps.to_owned();
+        let kept = folder.display().to_string();
         move |why: String| {
-            format!("{why}\n\nThe project is kept. To go on from here, run:\n{steps}")
+            format!("{why}\n\nThe project is kept in {kept}. To go on from here, run:\n{steps}")
         }
     };
     let both = format!("  leopold {name} {version}\n  leopold publish {name}");
     if let Some((isbn, copy)) = &plan.copy {
         git::read_from(&folder, isbn, copy).map_err(later(&both))?;
     }
-    println!("building  {version}, which can take a minute");
+    println!("building  {version}, which takes a minute, or longer for a website with many pages");
     let results = commands::import(&folder, version).map_err(later(&both))?;
 
     let publish = format!("  leopold publish {name}");
@@ -159,12 +180,13 @@ fn repository(input: &mut impl BufRead) -> Result<Plan, String> {
         &*format!("In the same repository{inside}"),
         &*format!("In another GitHub repository{apart}"),
         "In a PDF or EPUB book",
+        "On a documentation website",
         "There is none to add",
     ];
     let usual = match (&beside, within.is_empty()) {
         (Some(_), _) => 1,
         (None, false) => 0,
-        (None, true) => 3,
+        (None, true) => 4,
     };
     let mut after = String::new();
     let mut copy = None;
@@ -179,10 +201,14 @@ fn repository(input: &mut impl BufRead) -> Result<Plan, String> {
                 after = apart_source(input, &code, &version, &address, &refs)?;
             }
         }
-        2 => {
-            let book = ask_book(input)?;
-            after = commands::book_source(&book.address);
-            copy = book.copy.map(|file| (book.address, file));
+        kind @ (2 | 3) => {
+            let outside = if kind == 2 {
+                ask_book(input)?
+            } else {
+                ask_site(input)?
+            };
+            after = outside.source();
+            copy = outside.copy.map(|file| (outside.address, file));
         }
         _ => {}
     }
@@ -368,8 +394,8 @@ fn texts(value: &Value, found: &mut Vec<String>) {
     }
 }
 
-fn lone_book(input: &mut impl BufRead) -> Result<Plan, String> {
-    let book = ask_book(input)?;
+/// A project of only a book or a website.
+fn alone(input: &mut impl BufRead, outside: Outside) -> Result<Plan, String> {
     let name = ask_name(input, None)?;
     let version = ask(
         input,
@@ -380,12 +406,49 @@ fn lone_book(input: &mut impl BufRead) -> Result<Plan, String> {
     Ok(Plan {
         name,
         version,
-        sources: commands::book_source(&book.address),
-        copy: book.copy.map(|file| (book.address, file)),
+        sources: outside.source(),
+        copy: outside.copy.map(|file| (outside.address, file)),
     })
 }
 
-fn ask_book(input: &mut impl BufRead) -> Result<Book, String> {
+fn ask_site(input: &mut impl BufRead) -> Result<Outside, String> {
+    println!(
+        "If the website offers its documentation as a .zip or .tar.gz, give the address of that file. It \
+         is faster to read.\nOtherwise give the address of the website. Leopold reads every page under \
+         it, so check that its terms allow that."
+    );
+    let question = "Address, which may hold {version} or {major}";
+    let (address, site) = ask(input, question, None, site_address)?;
+    Ok(Outside {
+        address,
+        site,
+        copy: None,
+    })
+}
+
+/// The address of a website, or of a download of one. Gives true for a live website.
+fn site_address(text: &str) -> Result<(String, bool), String> {
+    let lower = text.to_ascii_lowercase();
+    if has_ending(&lower, &["pdf", "epub"]) {
+        return Err(
+            "This is a book, which is another choice. Press Ctrl+C to start again.".to_owned(),
+        );
+    }
+    let download = [".zip", ".tar.gz", ".tgz"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    if download {
+        model::book_address(text)?;
+    } else {
+        if !text.starts_with("https://") {
+            return Err("Give an address that starts with https://.".to_owned());
+        }
+        model::public_address("The address", text)?;
+    }
+    Ok((text.to_owned(), !download))
+}
+
+fn ask_book(input: &mut impl BufRead) -> Result<Outside, String> {
     let address = ask(
         input,
         "Web address of the PDF or EPUB, or its ISBN if the file is on this computer",
@@ -409,7 +472,11 @@ fn ask_book(input: &mut impl BufRead) -> Result<Book, String> {
     } else {
         None
     };
-    Ok(Book { address, copy })
+    Ok(Outside {
+        address,
+        site: false,
+        copy,
+    })
 }
 
 fn book_address(text: &str) -> Result<String, String> {
@@ -435,7 +502,7 @@ fn book_address(text: &str) -> Result<String, String> {
         Ok(text.to_owned())
     } else {
         Err(format!(
-            "This does not look like the address of a PDF or EPUB. {NO_SITES}"
+            "This does not look like the address of a PDF or EPUB. {SITES}"
         ))
     }
 }
@@ -459,7 +526,7 @@ fn reachable(
         let address = github_address(text).ok_or_else(|| {
             format!(
                 "Give the address of a GitHub repository, such as https://github.com/laravel/framework. \
-                 {NO_SITES}"
+                 {SITES}"
             )
         })?;
         println!("Looking at {address}...");
@@ -771,13 +838,21 @@ mod tests {
     fn a_website_is_not_taken_for_a_book() {
         assert!(book_address("https://laravel.com/docs")
             .unwrap_err()
-            .contains("websites"));
+            .contains("website"));
         assert_eq!(
             book_address("978-1-4842-0077-3").as_deref(),
             Ok("isbn:9781484200773")
         );
         assert!(book_address("https://example.com/a.epub").is_ok());
         assert!(book_address("~/a.pdf").is_err());
+
+        let site = |text: &str| site_address(text).map(|(_, live)| live);
+        assert_eq!(site("https://nodejs.org/api/"), Ok(true));
+        assert_eq!(
+            site("https://example.com/{version}/manual.tar.gz"),
+            Ok(false)
+        );
+        assert!(site("https://example.com/a.pdf").is_err() && site("/home/me/site").is_err());
     }
 
     #[test]

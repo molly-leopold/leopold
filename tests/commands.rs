@@ -417,10 +417,7 @@ fn the_questions_lead_to_a_published_project() {
     // found with its address, branch and page, the name, and yes twice.
     let answers = "\nhttps://example.com/docs\ngithub.com/chosen/code\n\n\n\n\n\n\n\n\ny\n";
     let said = desk.answer(answers).unwrap();
-    assert!(
-        said.contains("cannot read documentation websites"),
-        "{said}"
-    );
+    assert!(said.contains("website is another choice"), "{said}");
     assert!(
         said.contains("found code.md in https://github.com/chosen/docs"),
         "{said}"
@@ -441,7 +438,7 @@ fn the_questions_lead_to_a_published_project() {
 fn nothing_is_made_or_published_without_a_yes() {
     let desk = desk("add-no");
     settings(&desk);
-    let to_the_end = "1\nchosen/code\n\ngone\n\n4\nmine\n";
+    let to_the_end = "1\nchosen/code\n\ngone\n\n5\nmine\n";
     let error = desk.answer(to_the_end).unwrap_err();
     assert!(error.contains("no answer"), "{error}");
     desk.answer(&format!("{to_the_end}no\n")).unwrap();

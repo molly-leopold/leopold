@@ -12,7 +12,7 @@ leopold add
 
 This asks what to add and where its documentation is, and suggests what it finds: the newest release, the folder of the code, the documentation and a name. Press Enter to accept a suggestion. It then makes the project, builds its graph and, when you say yes, publishes it on GitHub. An open issue that asked for that release is closed.
 
-- It takes a GitHub repository with release tags, or a book in PDF or EPUB. Documentation websites are not supported yet.
+- It takes a GitHub repository with release tags, a book in PDF or EPUB, or a documentation website.
 - The code is where `composer.json` says it is. The documentation is a folder such as `docs`, a repository of the same owner, the one page there about a package, or else the README.
 - Nothing is made before you confirm, and nothing is public before you agree to publish.
 

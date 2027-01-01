@@ -131,10 +131,10 @@ pub fn repository_source(repo: &str, path: &toml::Value, rule: &str, pattern: &s
     )
 }
 
-/// The entry of a book in `sources.toml`.
+/// The entry of a book or a website in `sources.toml`. `kind` is `file` or `site`.
 #[must_use]
-pub fn book_source(address: &str) -> String {
-    format!("[[source]]\nfile = {}\n", quoted(address))
+pub fn outside_source(kind: &str, address: &str) -> String {
+    format!("[[source]]\n{kind} = {}\n", quoted(address))
 }
 
 /// Starts a project, and says what to do next.
