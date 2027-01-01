@@ -180,13 +180,8 @@ pub fn read(text: &str, root: Node, modules: &Modules, repo: &str, path: &str) -
         dot: false,
         closed,
         code: Code {
-            language: Language::Go,
-            module: vec![package.clone()],
             short: short.to_owned(),
-            items: Vec::new(),
-            links: Vec::new(),
-            uses: Vec::new(),
-            gaps: Vec::new(),
+            ..Code::new(Language::Go, vec![package.clone()])
         },
         package,
     };

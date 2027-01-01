@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::{quiet, read, Code, Language, Layout, Owner, Path, Target};
+use super::{quiet, read, Code, Implementation, Language, Layout, Owner, Path, Target};
 use crate::text::{self, At, Token};
 
 /// A module, or an item that has a name.
@@ -18,8 +18,8 @@ struct Spot {
     id: Option<String>,
     kind: &'static str,
     public: bool,
-    /// The file that a module is, when it is one file.
-    file: Option<String>,
+    /// The files of a module. A module that two files share is neither of them.
+    files: Vec<String>,
     /// The imports of a module that other files can use. One without a name brings in every name.
     uses: Vec<(Option<String>, Path)>,
 }
@@ -49,8 +49,11 @@ pub struct World {
     roots: HashMap<Language, usize>,
     /// Every public item, by its own name.
     names: HashMap<(Language, String), Vec<usize>>,
-    found: RefCell<HashMap<(usize, String), Option<usize>>>,
+    found: RefCell<HashMap<Key, Option<usize>>>,
 }
+
+/// A name in a module or type, and if it is the last part of a path.
+type Key = (usize, String, bool);
 
 type Words<'t> = Vec<(&'t str, At)>;
 
@@ -66,7 +69,7 @@ impl World {
             world.spots[module].name.clone_from(&code.short);
             // A Go package has many files, so it is none of them.
             if code.language.shares_imports() {
-                world.spots[module].file.get_or_insert((*id).to_owned());
+                world.spots[module].files.push((*id).to_owned());
                 for found in &code.uses {
                     let module = world.module(code.language, &found.module);
                     let found = (found.name.clone(), found.to.clone());
@@ -85,25 +88,48 @@ impl World {
                     if placed[i].is_some() {
                         continue;
                     }
-                    let holder = match &item.owner {
-                        Owner::Module(path) => Some((world.module(code.language, path), None)),
-                        Owner::Item(number) => placed[*number]
-                            .as_ref()
-                            .map(|(_, spot)| (*spot, Some(*number))),
-                        Owner::Type(target) if late => {
-                            let spot = world.spot_of(code.language, target);
-                            let parent = placed
-                                .iter()
-                                .position(|p| p.as_ref().is_some_and(|(_, other)| *other == spot));
-                            Some((spot, parent))
-                        }
-                        Owner::Type(_) => None,
-                    };
-                    let Some((holder, parent)) = holder else {
+                    // What waits for its own item waits with it.
+                    let late_owner =
+                        matches!(item.owner, Owner::Type(_) | Owner::Implementation(_));
+                    if late_owner && !late {
                         continue;
+                    }
+                    let inside = |spot: usize| {
+                        let same =
+                            |p: &Option<(Placed, usize)>| p.as_ref().is_some_and(|p| p.1 == spot);
+                        placed.iter().position(same)
                     };
-                    let id = unique(world.full_name(code.language, holder, &item.name));
-                    let spot = world.add(code.language, holder, item, &id);
+                    let (holder, parent) = match &item.owner {
+                        Owner::Module(path) => (world.module(code.language, path), None),
+                        Owner::Item(number) => match &placed[*number] {
+                            Some((_, spot)) => (*spot, Some(*number)),
+                            None => continue,
+                        },
+                        Owner::Type(target) => {
+                            let spot = world.spot_of(code.language, target);
+                            (spot, inside(spot))
+                        }
+                        Owner::Implementation(found) => {
+                            let of = world.find(code.language, &found.of.0);
+                            let id = unique(world.implementation(code.language, found));
+                            let row = Placed {
+                                id: id.clone(),
+                                kind: item.kind,
+                                at: item.at,
+                                parent: of.and_then(inside),
+                            };
+                            world.spots.push(Spot {
+                                id: Some(id),
+                                kind: item.kind,
+                                ..Spot::default()
+                            });
+                            placed[i] = Some((row, world.spots.len() - 1));
+                            continue;
+                        }
+                    };
+                    let key = code.language.key(&item.name, item.kind);
+                    let id = unique(world.full_name(code.language, holder, &key));
+                    let spot = world.add(code.language, holder, item, &key, &id);
                     let row = Placed {
                         id,
                         kind: item.kind,
@@ -157,9 +183,8 @@ impl World {
 
     /// The place of a type, which is made when no file declares it.
     fn spot_of(&mut self, language: Language, target: &Target) -> usize {
-        let found = target.tries.iter().find_map(|p| self.reach(language, p));
-        found.unwrap_or_else(|| {
-            let path = target.otherwise.as_ref().or(target.tries.first());
+        self.find(language, target).unwrap_or_else(|| {
+            let path = target.otherwise.as_ref().or(target.tries.last());
             let path = path.cloned().unwrap_or_default();
             self.module(language, &path)
         })
@@ -167,6 +192,10 @@ impl World {
 
     fn full_name(&self, language: Language, holder: usize, name: &str) -> String {
         if let Some(id) = &self.spots[holder].id {
+            // The sign is the joint.
+            if name.starts_with('.') {
+                return format!("{id}{name}");
+            }
             return language.write(&[id.clone(), name.to_owned()]);
         }
         let mut path = vec![name.to_owned()];
@@ -180,9 +209,16 @@ impl World {
     }
 
     /// Adds an item. When its name is taken, the first one keeps it.
-    fn add(&mut self, language: Language, holder: usize, item: &super::Item, id: &str) -> usize {
+    fn add(
+        &mut self,
+        language: Language,
+        holder: usize,
+        item: &super::Item,
+        key: &str,
+        id: &str,
+    ) -> usize {
         let public = item.public && (self.spots[holder].id.is_none() || self.spots[holder].public);
-        let spot = match self.spots[holder].children.get(&item.name) {
+        let spot = match self.spots[holder].children.get(key) {
             Some(taken) if self.spots[*taken].id.is_some() => {
                 self.spots.push(Spot {
                     parent: Some(holder),
@@ -191,8 +227,8 @@ impl World {
                 self.spots.len() - 1
             }
             _ => {
-                let spot = self.child(holder, &item.name);
-                if public {
+                let spot = self.child(holder, key);
+                if public && !language.always_knows(&item.name) {
                     let key = (language, item.name.clone());
                     self.names.entry(key).or_default().push(spot);
                 }
@@ -201,9 +237,23 @@ impl World {
         };
         let new = &mut self.spots[spot];
         new.id = Some(id.to_owned());
+        new.name.clone_from(&item.name);
         new.kind = item.kind;
         new.public = public;
         spot
+    }
+
+    /// The full name of what a type does for a trait, as Rust writes it.
+    fn implementation(&self, language: Language, found: &Implementation) -> String {
+        let name = |(target, text, arguments): &(Target, String, String)| {
+            let id = self.id(language, target);
+            id.map_or_else(|| text.clone(), |id| id + arguments)
+        };
+        format!("<{} as {}>", name(&found.of), name(&found.of_trait))
+    }
+
+    fn find(&self, language: Language, target: &Target) -> Option<usize> {
+        target.tries.iter().find_map(|p| self.reach(language, p))
     }
 
     /// What a full name leads to.
@@ -213,23 +263,25 @@ impl World {
     }
 
     /// Follows a full name as far as it goes, and gives the number of its parts that it used.
-    fn walk(
-        &self,
-        language: Language,
-        path: &[String],
-        open: &mut Vec<(usize, String)>,
-    ) -> (usize, usize) {
+    fn walk(&self, language: Language, path: &[String], open: &mut Vec<Key>) -> (usize, usize) {
         let Some(root) = self.roots.get(&language) else {
             return (0, 0);
         };
         let mut spot = *root;
         for (used, name) in path.iter().enumerate() {
-            match self.step(language, spot, name, open) {
+            match self.step(language, spot, name, used + 1 == path.len(), open) {
                 Some(next) => spot = next,
                 None => return (spot, used),
             }
         }
         (spot, path.len())
+    }
+
+    /// What a module or type holds under a name.
+    fn member(&self, language: Language, spot: usize, name: &str) -> Option<usize> {
+        let children = &self.spots[spot].children;
+        let keys = ["", "property", "macro"].map(|kind| language.key(name, kind));
+        keys.iter().find_map(|key| children.get(key)).copied()
     }
 
     /// What a name is inside a module or type: an item, an import, a module, or a name from an import
@@ -239,13 +291,14 @@ impl World {
         language: Language,
         spot: usize,
         name: &str,
-        open: &mut Vec<(usize, String)>,
+        last: bool,
+        open: &mut Vec<Key>,
     ) -> Option<usize> {
-        let child = self.spots[spot].children.get(name).copied();
+        let child = self.member(language, spot, name);
         if child.is_some_and(|c| self.spots[c].id.is_some()) || self.spots[spot].uses.is_empty() {
             return child;
         }
-        let key = (spot, name.to_owned());
+        let key = (spot, name.to_owned(), last);
         if let Some(found) = self.found.borrow().get(&key) {
             return *found;
         }
@@ -259,11 +312,26 @@ impl World {
             let (found, used) = self.walk(language, to, open);
             (used == to.len()).then_some(found)
         };
-        let found = uses
+        // A module and a function may share a name. The function ends a path, and only the module has
+        // more under it.
+        let named: Vec<usize> = uses
             .iter()
             .filter(|(new, _)| new.as_deref() == Some(name))
-            .find_map(|(_, to)| follow(to))
-            .or(child)
+            .filter_map(|(_, to)| follow(to))
+            .chain(child)
+            .collect();
+        let fits = |spot: &&usize| {
+            if last {
+                self.spots[**spot].id.is_some()
+            } else {
+                self.holds_more(**spot)
+            }
+        };
+        let found = named
+            .iter()
+            .find(fits)
+            .or(named.first())
+            .copied()
             .or_else(|| {
                 let all = uses.iter().filter(|(new, _)| new.is_none());
                 all.map(|(_, to)| [&to[..], &[name.to_owned()]].concat())
@@ -280,7 +348,11 @@ impl World {
     pub fn id(&self, language: Language, target: &Target) -> Option<String> {
         let known = target.tries.iter().find_map(|path| {
             let spot = &self.spots[self.reach(language, path)?];
-            spot.id.as_ref().or(spot.file.as_ref()).cloned()
+            let file = match &spot.files[..] {
+                [file] => Some(file),
+                _ => None,
+            };
+            spot.id.as_ref().or(file).cloned()
         });
         known.or_else(|| target.otherwise.as_ref().map(|path| language.write(path)))
     }
@@ -386,7 +458,34 @@ impl World {
             if own.items.iter().any(|i| i.name == first) {
                 continue;
             }
-            if words.len() > 1 {
+            let (_, at) = words[words.len() - 1];
+            let called = code[at[1]..].starts_with(['(', '!']);
+            let attribute = code[..words[0].1[0]].ends_with("#[");
+            // A name without its type counts only where it is surely not a variable.
+            let counts = |spot: usize| {
+                words.len() > 1
+                    || self.is_type(spot)
+                    || match self.spots[spot].kind {
+                        "function" => called && !attribute,
+                        "macro" => called || attribute,
+                        _ => false,
+                    }
+            };
+            let all = own
+                .uses
+                .iter()
+                .filter(|u| u.name.is_none())
+                .find_map(|import| {
+                    let full = [&import.to[..], &path(&words)].concat();
+                    let (spot, used) = self.last_item(language, &full)?;
+                    (used > import.to.len() && counts(spot)).then(|| (spot, used - import.to.len()))
+                });
+            if let Some((spot, used)) = all {
+                found.push(self.surely(spot, &words, used));
+            } else if words.len() == 1 && !language.always_qualifies() {
+                let named = self.named(language, first).iter();
+                found.extend(named.filter(|s| counts(**s)).map(|s| self.maybe(*s, at)));
+            } else if words.len() > 1 {
                 match self.last_item(language, &path(&words)) {
                     Some((spot, used)) if used > 1 => found.push(self.surely(spot, &words, used)),
                     _ => {
@@ -409,6 +508,10 @@ impl World {
             self.spots[spot].kind,
             "struct" | "interface" | "type" | "class" | "enum" | "trait" | "union"
         )
+    }
+
+    fn holds_more(&self, spot: usize) -> bool {
+        self.spots[spot].id.is_none() || self.is_type(spot)
     }
 
     fn maybe(&self, spot: usize, at: At) -> Named {
@@ -442,11 +545,11 @@ impl World {
             }
             let (mut spot, mut used) = (*spot, 2);
             while let Some((name, _)) = words.get(used) {
-                let child = self.spots[spot].children.get(*name);
-                let Some(child) = child.filter(|c| self.spots[**c].public) else {
+                let child = self.member(language, spot, name);
+                let Some(child) = child.filter(|c| self.spots[*c].public) else {
                     break;
                 };
-                (spot, used) = (*child, used + 1);
+                (spot, used) = (child, used + 1);
             }
             found.push(self.maybe(spot, [first[0], words[used - 1].1[1]]));
         }
@@ -578,5 +681,54 @@ mod tests {
         for none in ["`Stop`", "`other.Push`", "`x.Run`", "`run`"] {
             assert!(named(none, true).is_empty(), "{none}");
         }
+    }
+
+    #[test]
+    fn a_name_is_followed_to_where_rust_declares_it() {
+        let files = [
+            ("src/lib.rs", "pub use a::job::*;\npub use a::{config, config::config};\npub mod a;\npub use crate as me;"),
+            ("src/a/mod.rs", "pub mod job;\npub mod config;"),
+            ("src/a/config.rs", "pub fn config() {}\npub struct App;\nimpl App { pub fn new() {} }"),
+            ("src/a/job.rs", "use crate::me::config::App;\npub struct Job { pub run: u8 }\nimpl Job { pub fn run() {} }\nimpl App { pub fn old() {} }\nimpl From<Job> for App { fn from() {} }"),
+        ];
+        let layout =
+            Layout::new([("r", "Cargo.toml", &b"[package]\nname = \"app\""[..])].into_iter());
+        let codes = files.map(|(path, text)| {
+            (
+                path,
+                read(Language::Rust, "r", path, text, &layout).unwrap(),
+            )
+        });
+        let codes: Vec<(&str, &Code)> = codes.iter().map(|(id, code)| (*id, code)).collect();
+        let (world, placed) = World::new(&codes, &mut |id| id);
+        let ids: Vec<&str> = placed[3].iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "app::a::job::Job",
+                "app::a::job::Job.run",
+                "app::a::job::Job::run",
+                "app::a::config::App::old",
+                "<app::a::config::App as std::convert::From<Job>>",
+                "<app::a::config::App as std::convert::From<Job>>::from",
+            ]
+        );
+        let code = "```rust\nuse app::{config, Job};\nuse app::a::config::*;\nconfig::App::new();\nlet x: Job = y; App::old(); Job::run();\n```";
+        let names = world.names(code, [0, code.len()], None, false).unwrap();
+        let names: Vec<(bool, &str, &str)> = names
+            .iter()
+            .map(|n| (n.sure, n.to.as_str(), &code[n.at[0]..n.at[1]]))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (true, "app::a::config::config", "config"),
+                (true, "app::a::job::Job", "Job"),
+                (true, "app::a::config::App::new", "config::App::new"),
+                (true, "app::a::job::Job", "Job"),
+                (true, "app::a::config::App::old", "App::old"),
+                (true, "app::a::job::Job::run", "Job::run"),
+            ]
+        );
     }
 }
