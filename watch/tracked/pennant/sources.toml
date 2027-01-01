@@ -1,0 +1,9 @@
+[[source]]
+repo = "https://github.com/laravel/pennant"
+path = ["src"]
+tag = "v{version}"
+
+[[source]]
+repo = "https://github.com/laravel/docs"
+path = "pennant.md"
+branch = "13.x"

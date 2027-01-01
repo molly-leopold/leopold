@@ -1,0 +1,9 @@
+[[release]]
+version = "1.28.0"
+repo = "https://github.com/laravel/pennant"
+commit = "5bfcabf7784381f26124e7b0964bbd45c3eb799d"
+
+[[release]]
+version = "1.28.0"
+repo = "https://github.com/laravel/docs"
+commit = "4cfebfe8058e92367272dd5e3b16935daa8846d8"
