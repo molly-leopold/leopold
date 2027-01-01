@@ -1,0 +1,9 @@
+[[release]]
+version = "2.11.3"
+repo = "https://github.com/laravel/boost"
+commit = "9df1f74875dd2242b153f1d9a7ed01fa454c51c9"
+
+[[release]]
+version = "2.11.3"
+repo = "https://github.com/laravel/docs"
+commit = "ccf2a05e194315074f191b9a1257d6ed3d4710b8"
