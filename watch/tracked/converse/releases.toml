@@ -1,0 +1,9 @@
+[[release]]
+version = "1.1.0"
+repo = "https://github.com/laravel/converse"
+commit = "1aa3c2b2e6403c63f1d8de150ae4d4edf0ea3503"
+
+[[release]]
+version = "1.1.0"
+repo = "https://github.com/laravel/docs"
+commit = "dbb3ba7baa7fb6f646e0d183682182ffa92858af"
