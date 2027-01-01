@@ -1,0 +1,9 @@
+[[source]]
+repo = "https://github.com/laravel/sanctum"
+path = ["src"]
+tag = "v{version}"
+
+[[source]]
+repo = "https://github.com/laravel/docs"
+path = "sanctum.md"
+branch = "13.x"

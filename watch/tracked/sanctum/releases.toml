@@ -1,0 +1,9 @@
+[[release]]
+version = "4.5.0"
+repo = "https://github.com/laravel/sanctum"
+commit = "a8f7ef1bd5f8b78159effa1ffae851b0dc72cd8b"
+
+[[release]]
+version = "4.5.0"
+repo = "https://github.com/laravel/docs"
+commit = "4cfebfe8058e92367272dd5e3b16935daa8846d8"
