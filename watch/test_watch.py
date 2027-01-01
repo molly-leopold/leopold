@@ -251,10 +251,13 @@ class Admin(unittest.TestCase):
         self.assertEqual(self.ask("GET", "/projects/code").json["sources"], [several])
 
         book = {"file": "isbn:9781484200773"}
-        self.github.files["watch/tracked/code/sources.toml"] += f'\n[[source]]\nfile = "{book["file"]}"\n'
+        site = {"site": "https://example.com/docs/"}
+        self.github.files["watch/tracked/code/sources.toml"] += (
+            f'\n[[source]]\nfile = "{book["file"]}"\n\n[[source]]\nsite = "{site["site"]}"\n'
+        )
         answer = self.ask("PUT", "/projects/code", {"sources": [code]})
-        self.assertEqual(answer.json["sources"], [code, book])
-        self.assertEqual(self.ask("GET", "/projects/code").json["sources"], [code, book])
+        self.assertEqual(answer.json["sources"], [code, book, site])
+        self.assertEqual(self.ask("GET", "/projects/code").json["sources"], [code, book, site])
 
         self.github.files["watch/tracked/code/releases.toml"] = ""
         self.assertEqual(self.ask("DELETE", "/projects/code").status_code, 204)

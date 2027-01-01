@@ -7,6 +7,7 @@ use crate::book;
 use crate::git;
 use crate::graph::{self, Content, File};
 use crate::model::{self, Change, Release, Rule, Source};
+use crate::site;
 
 /// Opens a project by path, or copies it first when it is a web address.
 ///
@@ -63,7 +64,7 @@ pub fn record(project: &Path, version: &str) -> Result<Vec<Recorded>, String> {
     };
     let recorded = model::releases(&text)?;
     let store = git::store(project)?;
-    let results: Vec<Recorded> = find(project, &store, &sources, version)?
+    let results: Vec<Recorded> = find(project, &store, &sources, &recorded, version)?
         .into_iter()
         .map(|release| Recorded {
             change: model::compare(&recorded, &release),
@@ -108,19 +109,31 @@ pub fn build(project: &Path, version: &str) -> Result<bool, String> {
             .ok_or_else(|| format!("{version} of {} is not recorded.", source.repo))?;
         if source.book {
             let address = model::expand(&source.repo, version);
-            let bytes = book::read(project, &store, &address, true)?;
+            let bytes = match book::kept(project, &store, &address, &release.commit) {
+                Some(bytes) => bytes,
+                None => book::read(project, &store, &address, source.site)?,
+            };
             let now = book::sha256(&bytes);
             if !now.eq_ignore_ascii_case(&release.commit) {
+                let what = if source.site { "site" } else { "file" };
                 return Err(format!(
-                    "{address} is not the file recorded for {version}, so {version} is unchanged.\n  \
-                     recorded {}\n  now      {now}\nTo use the new file, correct its sha256 in releases.toml.",
+                    "{address} is not the {what} recorded for {version}, so {version} is unchanged.\n  \
+                     recorded {}\n  now      {now}\nTo use the new {what}, correct its sha256 in releases.toml.",
                     release.commit
                 ));
             }
             files.push(File {
-                path: model::book_name(&address).to_owned(),
+                path: if source.site {
+                    address.clone()
+                } else {
+                    model::book_name(&address).to_owned()
+                },
                 repo: address,
-                content: Content::Book(bytes),
+                content: if source.site {
+                    Content::Site(bytes)
+                } else {
+                    Content::Book(bytes)
+                },
             });
             continue;
         }
@@ -163,6 +176,7 @@ fn find(
     project: &Path,
     store: &Path,
     sources: &[Source],
+    recorded: &[Release],
     version: &str,
 ) -> Result<Vec<Release>, String> {
     let release = |source: &Source, commit: String| Release {
@@ -170,6 +184,7 @@ fn find(
         repo: source.repo.clone(),
         commit,
         book: source.book,
+        site: source.site,
     };
     let mut found = Vec::new();
     let mut released = None;
@@ -199,9 +214,23 @@ fn find(
     }
     for source in sources.iter().filter(|s| s.book) {
         let address = model::expand(&source.repo, version);
-        let bytes = book::read(project, store, &address, false)?;
+        // A website and many downloads change often. What was recorded and kept is not asked for again.
+        let before = recorded
+            .iter()
+            .find(|r| r.version == version && r.repo == source.repo)
+            .filter(|r| book::kept(project, store, &address, &r.commit).is_some());
+        if let Some(before) = before {
+            found.push(before.clone());
+            continue;
+        }
+        let bytes = book::read(project, store, &address, source.site)?;
         // Nothing that cannot be built later is recorded.
-        graph::check_book(&bytes).map_err(|why| format!("{address} cannot be used: {why}."))?;
+        if source.site {
+            site::read(&bytes).map(drop)
+        } else {
+            graph::check_book(&bytes).map_err(str::to_owned)
+        }
+        .map_err(|why| format!("{address} cannot be used: {why}."))?;
         found.push(release(source, book::sha256(&bytes)));
     }
     Ok(found)

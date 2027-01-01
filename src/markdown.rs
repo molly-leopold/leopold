@@ -30,6 +30,21 @@ pub struct Page {
     /// The address of each link, as written, and its place.
     pub links: Vec<(String, At)>,
     pub code: Vec<(Code, At)>,
+    /// What the page says PHP itself has. Only the PHP manual says so.
+    pub declared: Vec<Declared>,
+}
+
+/// A type, member or function that a page of the PHP manual describes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Declared {
+    pub name: String,
+    pub kind: &'static str,
+    /// Where the page names it.
+    pub at: At,
+    /// What a type extends and implements.
+    pub links: Vec<(&'static str, String, At)>,
+    /// The members of a type, by name alone.
+    pub members: Vec<(String, At)>,
 }
 
 pub(crate) struct Heading {

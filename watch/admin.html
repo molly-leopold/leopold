@@ -122,7 +122,7 @@ function open(project) {
   $("naming").hidden = Boolean(editing);
   $("form").reset();
   $("sources").replaceChildren();
-  const sources = project?.sources.filter((source) => !source.file) ?? [];
+  const sources = project?.sources.filter((source) => !source.file && !source.site) ?? [];
   for (const source of sources.length ? sources : [{}]) addSource(source);
   $("form").hidden = false;
   say("");
@@ -134,8 +134,8 @@ function show(projects) {
     const item = make("li", "");
     item.append(make("h2", project.name));
     for (const source of project.sources) {
-      const line = make("p", source.file ? `Book: ${source.file}` : "");
-      if (source.file) { item.append(line); continue; }
+      const line = make("p", source.file ? `Book: ${source.file}` : source.site ? `Website: ${source.site}` : "");
+      if (source.file || source.site) { item.append(line); continue; }
       line.append(make("a", source.repo, { href: source.repo.startsWith("https://") ? source.repo : "#" }));
       line.append(make("span", source.tag ? `, tags like ${source.tag}` : `, branch ${source.branch}`, { className: "soft" }));
       item.append(line);

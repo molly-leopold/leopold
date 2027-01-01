@@ -10,6 +10,7 @@ use crate::markdown::{self, join, Code, Page};
 use crate::pdf::{self, Pdf};
 use crate::php::{self, Php};
 use crate::text::{self, At, Token};
+use crate::{archive, site, web};
 
 /// One file of a source, as it was read.
 #[derive(Debug)]
@@ -26,6 +27,8 @@ pub enum Content {
     Bytes(Vec<u8>),
     /// A book that is a source itself. When it cannot be read, there is no graph.
     Book(Vec<u8>),
+    /// A saved copy of a website, as [`site`] writes it.
+    Site(Vec<u8>),
     /// Something with no content of its own, such as a link to another file, and what it is.
     Other(&'static str),
 }
@@ -191,7 +194,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
         }
         let kind = if is_page(&file.path) { "page" } else { "file" };
         let bytes = match &file.content {
-            Content::Bytes(bytes) | Content::Book(bytes) => bytes,
+            Content::Bytes(bytes) | Content::Book(bytes) | Content::Site(bytes) => bytes,
             Content::Other(reason) => {
                 nodes.add(&Node {
                     id: &id,
@@ -281,6 +284,7 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
         }
     }
     code_edges(&read, &mut edges)?;
+    manual_edges(&read, &mut edges)?;
     page_edges(&read, &mut edges)?;
     printed_edges(&read, &mut edges)?;
     let [chunks, tokens] = passages(&read, &mut nodes, &mut edges)?;
@@ -300,16 +304,20 @@ struct BookPage {
 enum Format {
     Pdf,
     Epub,
+    /// A folder of web pages in one file.
+    Pages,
 }
 
 /// Says what kind of book some bytes are.
 fn format(bytes: &[u8]) -> Result<Format, &'static str> {
     if pdf::is_pdf(bytes) {
         Ok(Format::Pdf)
-    } else if epub::is_archive(bytes) {
+    } else if epub::is_epub(bytes) {
         Ok(Format::Epub)
+    } else if archive::is_archive(bytes) {
+        Ok(Format::Pages)
     } else {
-        Err("not a PDF or an EPUB")
+        Err("not a PDF, an EPUB or an archive of web pages")
     }
 }
 
@@ -321,6 +329,7 @@ pub fn check_book(bytes: &[u8]) -> Result<(), &'static str> {
     match format(bytes)? {
         Format::Pdf => pdf::check(bytes),
         Format::Epub => epub::check(bytes),
+        Format::Pages => archive::pages(bytes).map(drop),
     }
 }
 
@@ -333,6 +342,11 @@ fn book(
     edges: &mut Rows,
     gaps: &mut Rows,
 ) -> Result<Option<Vec<BookPage>>, String> {
+    if let Content::Site(bytes) = &file.content {
+        let pages = site::read(bytes)
+            .map_err(|why| format!("The saved copy of {} cannot be read: {why}", file.repo))?;
+        return chapters(None, pages, None, nodes, gaps).map(Some);
+    }
     let (bytes, source) = match &file.content {
         Content::Book(bytes) => (bytes, true),
         Content::Bytes(bytes)
@@ -355,7 +369,24 @@ fn book(
             Err(why) => Err(why),
         },
         Ok(Format::Epub) => match epub::read(bytes) {
-            Ok(found) => Ok(chapters(id, file, found, at, nodes, gaps)?),
+            Ok(found) => Ok(chapters(Some((id, file)), found, at, nodes, gaps)?),
+            Err(why) => Err(why),
+        },
+        Ok(Format::Pages) => match archive::pages(bytes) {
+            Ok(found) => {
+                let found = found.into_iter().map(|(path, page)| {
+                    let mut chapter = web::read(&page);
+                    chapter.path = path;
+                    chapter
+                });
+                Ok(chapters(
+                    Some((id, file)),
+                    found.collect(),
+                    at,
+                    nodes,
+                    gaps,
+                )?)
+            }
             Err(why) => Err(why),
         },
         Err(why) => Err(why),
@@ -436,18 +467,18 @@ fn printed(
     Ok(pages)
 }
 
-/// Adds the gaps of an EPUB and its chapters that have no text.
+/// Adds the gaps of a book of chapters and its chapters that have no text. The pages of a website
+/// stand in no file, and their address is their name.
 fn chapters(
-    id: &str,
-    file: &File,
+    book: Option<(&str, &File)>,
     found: Vec<Chapter>,
     whole: Option<At>,
     nodes: &mut Rows,
     gaps: &mut Rows,
 ) -> Result<Vec<BookPage>, String> {
     let empty = |c: &Chapter| c.text.is_empty() && c.gaps.iter().all(|g| g.1 == pdf::NO_TEXT);
-    let scan = found.iter().all(empty);
-    if scan {
+    let scan = book.filter(|_| found.iter().all(empty));
+    if let Some((id, _)) = scan {
         gaps.add(&Gap {
             file: id,
             at: whole,
@@ -456,8 +487,10 @@ fn chapters(
     }
     let mut pages = Vec::new();
     for chapter in found {
-        let id = format!("{id}/{}", chapter.path);
-        for (at, reason) in chapter.gaps.iter().filter(|_| !scan) {
+        let named = |name: &str| format!("{name}/{}", chapter.path);
+        let id = book.map_or_else(|| chapter.path.clone(), |(id, _)| named(id));
+        let path = book.map_or_else(|| chapter.path.clone(), |(_, file)| named(&file.path));
+        for (at, reason) in chapter.gaps.iter().filter(|_| scan.is_none()) {
             gaps.add(&Gap {
                 file: &id,
                 at: *at,
@@ -476,7 +509,7 @@ fn chapters(
             pages.push(BookPage {
                 id,
                 text: chapter.text,
-                path: Some(format!("{}/{}", file.path, chapter.path)),
+                path: Some(path),
                 places: Some(chapter.places),
                 chapter: Some(chapter.page),
             });
@@ -536,7 +569,7 @@ fn place_items(read: &mut [Read]) {
             format!("{id}~{count}")
         }
     };
-    for file in read {
+    for file in &mut *read {
         match &file.parsed {
             Parsed::Php(php) => {
                 for found in &php.types {
@@ -585,6 +618,58 @@ fn place_items(read: &mut [Read]) {
             Parsed::Printed | Parsed::Plain => {}
         }
     }
+    // What the code itself declares comes first, and the PHP manual adds only what is missing.
+    for file in read {
+        let Parsed::Page(page) = &file.parsed else {
+            continue;
+        };
+        for found in &page.declared {
+            if !used.contains_key(&found.name) {
+                used.insert(found.name.clone(), 1);
+                file.items.push(Item {
+                    id: found.name.clone(),
+                    kind: found.kind,
+                    at: found.at,
+                    parent: Some(0),
+                });
+            }
+        }
+    }
+}
+
+/// Links each type in the PHP manual to what it extends and implements, and to its members.
+fn manual_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
+    let index = Index::new(read);
+    for file in read {
+        let Parsed::Page(page) = &file.parsed else {
+            continue;
+        };
+        for found in &page.declared {
+            if !file.items.iter().any(|i| i.id == found.name) {
+                continue;
+            }
+            for (kind, to, at) in &found.links {
+                edges.add(&Edge {
+                    from: &found.name,
+                    kind,
+                    to,
+                    at: file.place(*at),
+                })?;
+            }
+            for (member, at) in &found.members {
+                let id = format!("{}::{member}", found.name);
+                if let Some(to) = index.ids.get(id.as_str()) {
+                    edges.add(&Edge {
+                        from: &found.name,
+                        kind: "contains",
+                        to,
+                        at: file.place(*at),
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn code_edges(read: &[Read], edges: &mut Rows) -> Result<(), String> {
@@ -630,10 +715,11 @@ impl<'a> Index<'a> {
     fn new(read: &'a [Read]) -> Self {
         let mut index = Index::default();
         for file in read {
-            if !matches!(file.parsed, Parsed::Php(_)) {
+            if !matches!(file.parsed, Parsed::Php(_) | Parsed::Page(_)) {
                 continue;
             }
-            for item in file.items.iter().skip(1).filter(|i| !i.id.contains('~')) {
+            let named = |i: &&Item| i.kind != "section" && !i.id.contains('~');
+            for item in file.items.iter().skip(1).filter(named) {
                 index.ids.insert(&item.id);
                 if let Some((_, name)) = item.id.split_once("::") {
                     if matches!(item.kind, "method" | "property") {
@@ -884,11 +970,20 @@ fn target(
     sites: &HashMap<(&str, String), Option<&Read>>,
 ) -> Option<String> {
     let (path, anchor) = address.split_once('#').unwrap_or((address, ""));
+    // The pages of a website are named by their full address.
+    let whole = paths
+        .get(&(file.repo, path))
+        .copied()
+        .filter(|_| path.contains("://"));
     let path = path.split('?').next().unwrap_or_default();
-    if address.starts_with("//") || path.contains(':') || (path.is_empty() && anchor.is_empty()) {
+    if whole.is_none() && (address.starts_with("//") || path.contains(':'))
+        || (path.is_empty() && anchor.is_empty())
+    {
         return None;
     }
-    let page = if path.is_empty() {
+    let page = if let Some(page) = whole {
+        page
+    } else if path.is_empty() {
         file
     } else {
         // A website puts its pages under an address such as `/docs/{{version}}/`.

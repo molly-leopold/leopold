@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-/// One source of a project: a folder of a repository, or a book.
+/// One source of a project: a folder of a repository, a book or a documentation website.
 #[derive(Debug)]
 pub struct Source {
     /// Its public address. A book can have an ISBN instead, such as `isbn:9781484200773`.
@@ -13,7 +13,10 @@ pub struct Source {
     pub path: Paths,
     pub tag: Option<String>,
     pub branch: Option<String>,
+    /// True for everything that is not a repository, and so is known by a SHA-256.
     pub book: bool,
+    /// True for a website.
+    pub site: bool,
 }
 
 /// The part of a repository to read, as [`folder`] gives each name.
@@ -74,9 +77,10 @@ pub struct Release {
     pub version: String,
     /// The address of the source, as `sources.toml` writes it.
     pub repo: String,
-    /// The full commit ID, or the SHA-256 of a book.
+    /// The full commit ID, or the SHA-256 of a book or of the copy of a website.
     pub commit: String,
     pub book: bool,
+    pub site: bool,
 }
 
 /// `sources.toml`, which a person writes.
@@ -95,6 +99,7 @@ struct SourceRow {
     tag: Option<String>,
     branch: Option<String>,
     file: Option<String>,
+    site: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +143,7 @@ struct ReleaseRow {
     repo: Option<String>,
     commit: Option<String>,
     file: Option<String>,
+    site: Option<String>,
     sha256: Option<String>,
 }
 
@@ -146,7 +152,7 @@ struct ReleaseRow {
 pub enum Rule<'a> {
     Tag(&'a str),
     Branch(&'a str),
-    /// A book, whose address may hold the version.
+    /// A book or a website, whose address may hold the version.
     File,
 }
 
@@ -167,8 +173,8 @@ impl SourceRow {
     /// Checks one source. No refusal repeats an address or a path that was not checked, because it may
     /// be private.
     fn check(self) -> Result<Source, String> {
-        let source = match (self.repo, self.path, self.file) {
-            (Some(repo), Some(path), None) => {
+        let source = match (self.repo, self.path, self.file, self.site) {
+            (Some(repo), Some(path), None, None) => {
                 public_address("repo", &repo)?;
                 let path = path.check()?;
                 Source {
@@ -177,12 +183,23 @@ impl SourceRow {
                     tag: self.tag,
                     branch: self.branch,
                     book: false,
+                    site: false,
                 }
             }
-            (None, None, Some(file)) if self.tag.is_none() && self.branch.is_none() => {
-                book_address(&file)?;
+            (None, None, file, site)
+                if file.is_some() != site.is_some()
+                    && self.tag.is_none()
+                    && self.branch.is_none() =>
+            {
+                if let Some(file) = &file {
+                    book_address(file)?;
+                }
+                if let Some(site) = &site {
+                    public_address("site", site)?;
+                }
                 Source {
-                    repo: file,
+                    site: site.is_some(),
+                    repo: file.or(site).unwrap_or_default(),
                     path: Paths::Many(Vec::new()),
                     tag: None,
                     branch: None,
@@ -190,7 +207,7 @@ impl SourceRow {
                 }
             }
             _ => return Err(
-                "a repository needs repo, path and either tag or branch. A book needs only file."
+                "a repository needs repo, path and either tag or branch. A book needs only file, and a website only site."
                     .to_owned(),
             ),
         };
@@ -221,7 +238,7 @@ pub fn sources(text: &str) -> Result<Vec<Source>, String> {
     let books = sources.iter().all(|s| s.book);
     if sources.is_empty() || (tagged != 1 && !(tagged == 0 && books)) {
         return Err(format!(
-            "sources.toml needs exactly one source with a tag, unless it lists only books. It has {tagged}."
+            "sources.toml needs exactly one source with a tag, unless it lists only books and websites. It has {tagged}."
         ));
     }
     Ok(sources)
@@ -238,12 +255,14 @@ pub fn releases(text: &str) -> Result<Vec<Release>, String> {
     rows.into_iter()
         .map(|row| {
             let version = row.version;
-            let (repo, commit, book) = match (row.repo, row.commit, row.file, row.sha256) {
-                (Some(repo), Some(commit), None, None) => (repo, commit, false),
-                (None, None, Some(file), Some(sha256)) => (file, sha256, true),
+            let site = row.site.is_some();
+            let (repo, commit, book) = match (row.repo, row.commit, row.file, row.site, row.sha256) {
+                (Some(repo), Some(commit), None, None, None) => (repo, commit, false),
+                (None, None, Some(address), None, Some(sha256))
+                | (None, None, None, Some(address), Some(sha256)) => (address, sha256, true),
                 _ => {
                     return Err(format!(
-                        "An entry of {version} in releases.toml needs repo and commit, or file and sha256."
+                        "An entry of {version} in releases.toml needs repo and commit, or file or site and sha256."
                     ))
                 }
             };
@@ -262,6 +281,7 @@ pub fn releases(text: &str) -> Result<Vec<Release>, String> {
                 repo,
                 commit,
                 book,
+                site,
             })
         })
         .collect()
@@ -441,7 +461,9 @@ pub fn append(text: &str, new: &[&Release]) -> String {
         parts.push(format!("{}\n", text.trim_end()));
     }
     parts.extend(new.iter().map(|r| {
-        let (address, id) = if r.book {
+        let (address, id) = if r.site {
+            ("site", "sha256")
+        } else if r.book {
             ("file", "sha256")
         } else {
             ("repo", "commit")
@@ -613,6 +635,22 @@ mod tests {
     }
 
     #[test]
+    fn a_website_has_a_public_address_and_nothing_else() {
+        let site = |rest: &str| sources(&format!("[[source]]\n{rest}\n"));
+        let found = site("site = \"https://example.com/docs/{major}/\"").unwrap();
+        assert!(found[0].book && found[0].site);
+        for bad in [
+            "site = \"/Users/me/docs\"",
+            "site = \"http://example.com/\"",
+            "site = \"https://example.com/\"\ntag = \"v{version}\"",
+            "site = \"https://example.com/\"\nfile = \"https://example.com/a.pdf\"",
+        ] {
+            let error = site(bad).unwrap_err();
+            assert!(!error.contains("Users"), "{error}");
+        }
+    }
+
+    #[test]
     fn a_version_is_safe_as_a_folder_and_a_git_name() {
         for good in ["12.1.0", "9.0.0-beta.1", "5.3"] {
             assert!(version(good).is_ok(), "{good}");
@@ -656,6 +694,7 @@ mod tests {
             repo: "https://example.com/a".into(),
             commit: ID.into(),
             book: false,
+            site: false,
         };
         let moved = Release {
             commit: ID.replace('0', "1"),
@@ -676,6 +715,7 @@ mod tests {
             repo: "https://example.com/a".into(),
             commit: ID.into(),
             book: false,
+            site: false,
         };
         let book = Release {
             repo: "isbn:9781484200773".into(),
@@ -683,9 +723,17 @@ mod tests {
             book: true,
             ..release.clone()
         };
+        let site = Release {
+            repo: "https://example.com/docs/".into(),
+            site: true,
+            ..book.clone()
+        };
         let once = append("# my note\n\n\n", &[&release]);
         assert!(once.starts_with("# my note\n\n[[release]]"), "{once}");
-        assert_eq!(releases(&append(&once, &[&book])).unwrap(), [release, book]);
+        assert_eq!(
+            releases(&append(&once, &[&book, &site])).unwrap(),
+            [release, book, site]
+        );
     }
 
     #[test]

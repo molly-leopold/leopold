@@ -8,12 +8,15 @@ repository = "https://github.com/molly-leopold/leopold"
 readme = "README.md"
 
 [dependencies]
+flate2 = "1.2"
+html5gum = { version = "=0.9.2", default-features = false }
 pdf_oxide = { version = "=0.3.83", default-features = false, features = ["legacy-crypto"] }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 quick-xml = { version = "=0.42.0", features = ["escape-html"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.158"
 sha2 = "0.11.3"
+tar = { version = "0.4.46", default-features = false }
 toml = "0.8"
 tree-sitter = { version = "=0.27.3", default-features = false, features = ["std"] }
 tree-sitter-php = { version = "=0.26.0", default-features = false }
