@@ -1,0 +1,9 @@
+[[release]]
+version = "5.33.0"
+repo = "https://github.com/laravel/socialite"
+commit = "8032bb1fa9d74aae54438f216e4d45db90d27ea9"
+
+[[release]]
+version = "5.33.0"
+repo = "https://github.com/laravel/docs"
+commit = "2e7f6c6d3c515800e80da27ac0d0a214858e8d71"
