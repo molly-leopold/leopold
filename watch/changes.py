@@ -104,7 +104,13 @@ def check(tracked=TRACKED, refs=refs):
             releases = folder / "releases.toml"
             releases = tomllib.loads(releases.read_text()) if releases.exists() else {}
             source = next(s for s in sources if "tag" in s)
-            report["changes"] += compare(folder.name, source, releases.get("release", []), refs(source["repo"]))
+            changes = compare(folder.name, source, releases.get("release", []), refs(source["repo"]))
+            # A project with this file is only watched, until it has a graph.
+            only = folder / "watch.toml"
+            if only.exists() and not releases.get("release"):
+                reason = tomllib.loads(only.read_text())["reason"]
+                changes = [{**change, "change": "watch", "reason": reason} for change in changes]
+            report["changes"] += changes
         except StopIteration:
             report["problems"].append(f"{folder.name}: no source in sources.toml has a tag.")
         except (OSError, ValueError, KeyError) as why:

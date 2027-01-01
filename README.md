@@ -143,6 +143,8 @@ git config --global leopold.issues <owner>/<name>
 
 It never builds a graph. New commits on a branch, such as the one of `laravel/docs`, open no issue, because a graph holds the branch as it was when the version was released.
 
+Some projects are only watched, because Leopold cannot build a graph of them yet, such as [Blood](https://blood-lang.org). They have a `watch.toml` beside their `sources.toml`, with the `reason`. Their issues are labelled `new-version`, and the `leopold` commands leave them alone. Only one is open at a time: close it to hear about the next version. Delete `watch.toml` when Leopold can read the project.
+
 To track a project, run `leopold publish` or add it on the admin page below. `leopold update` builds what the issues ask for and closes them. Close an issue yourself to skip that change.
 
 `.github/workflows/watch.yml` runs the check. GitHub turns off the schedule of a public repository after 60 days without activity; the Actions tab turns it on again.

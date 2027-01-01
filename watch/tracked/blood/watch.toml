@@ -1,0 +1,2 @@
+# Only watch this project: say when a version is out, but do not ask for a graph.
+reason = "Leopold cannot read Blood code yet, so there is no graph to build."

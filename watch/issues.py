@@ -11,6 +11,8 @@ import github
 from changes import TRACKED, check
 
 LABEL = "graph-update"
+# For projects that are only watched. The `leopold` commands act on the other label, so they leave these alone.
+WATCH = "new-version"
 
 
 def mark(change):
@@ -19,8 +21,14 @@ def mark(change):
     return f"<!-- leopold: {json.dumps(facts, separators=(',', ':'))} -->"
 
 
+def label(change):
+    return WATCH if change["change"] == "watch" else LABEL
+
+
 def title(change):
     name, version = change["project"].capitalize(), change["version"]
+    if change["change"] == "watch":
+        return f"{name} {version} is out"
     if change["change"] == "new":
         if not change["recorded"]:
             return f"{name} {version} has no graph yet"
@@ -66,6 +74,13 @@ def body(change):
     """Written to be enough on its own, because it is read in an email."""
     project, version, repo = change["project"], change["version"], change["repo"]
     name = project.capitalize()
+    if change["change"] == "watch":
+        return (
+            f"{name} {version} was released. {change['reason']}\n\n"
+            f"What changed: {repo}/releases\n\n"
+            f"Close this issue to hear about the next version of {name}. While it is open, you will hear "
+            "about no other."
+        )
     if change["change"] == "new":
         source = f"Source: {repo}, commit {change['now']}\n\n"
         skip = "Close this issue to skip this release. You will hear about the next one."
@@ -99,33 +114,42 @@ def body(change):
     )
 
 
-def make_label(call):
+def make_label(call, name):
     try:
-        call("labels", {"name": LABEL, "description": "A tracked repository changed"})
+        call("labels", {"name": name, "description": "A tracked repository changed"})
     except urllib.error.HTTPError as why:
         if why.code != 422:  # It exists.
             raise
 
 
 def prompt(changes, call=github.call):
-    """Opens an issue for each change that never had one. A closed issue counts as an answer."""
+    """Opens an issue for each change that never had one. A closed issue counts as an answer. A project
+    that is only watched has one open issue at most, because some release every day."""
     # Only the issues this script opened count, because anyone can open one here.
-    page, asked = 1, ""
+    page, asked, waiting = 1, "", ""
     while found := call(
         f"issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page={page}"
     ):
         asked += "\n".join(issue["body"] or "" for issue in found) + "\n"
+        for issue in found:
+            if issue["state"] == "open" and any(l["name"] == WATCH for l in issue["labels"]):
+                waiting += issue["body"] or ""
         page += 1
-    new = [change for change in changes if mark(change) not in asked]
-    if new:
-        make_label(call)
+    new = [
+        change
+        for change in changes
+        if mark(change) not in asked
+        and not (change["change"] == "watch" and f'"repo":"{change["repo"]}"' in waiting)
+    ]
+    for name in sorted({label(change) for change in new}):
+        make_label(call, name)
     opened = []
     for change in new:
         # Being assigned is what makes GitHub email a person.
         issue = {
             "title": title(change),
             "body": f"{body(change)}\n\n{mark(change)}",
-            "labels": [LABEL],
+            "labels": [label(change)],
             "assignees": [os.environ["ASSIGN_TO"]],
         }
         opened.append(call("issues", issue)["html_url"])

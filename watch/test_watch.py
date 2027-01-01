@@ -68,6 +68,25 @@ class Changes(unittest.TestCase):
         self.assertEqual([c["project"] for c in report["changes"]], ["good"])
         self.assertEqual(len(report["problems"]), 1)
 
+    def test_a_project_is_only_watched_until_it_has_a_graph(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder) / "a"
+            project.mkdir()
+            (project / "sources.toml").write_text(f'[[source]]\nrepo = "{REPO}"\ntag = "v{{version}}"')
+            (project / "watch.toml").write_text('reason = "Not yet."')
+
+            def kinds(found):
+                report = changes.check(Path(folder), lambda repo: found)
+                self.assertEqual(report["problems"], [])
+                return [c["change"] for c in report["changes"]]
+
+            self.assertEqual(kinds({"refs/heads/main": NEW}), [])
+            found = {"refs/tags/v1.0": OLD, "refs/tags/v1.1": NEW}
+            self.assertEqual(kinds(found), ["watch"])
+            release = f'[[release]]\nversion = "1.0"\nrepo = "{REPO}"\ncommit = "{OLD}"'
+            (project / "releases.toml").write_text(release)
+            self.assertEqual(kinds(found), ["new"])
+
 
 class Issues(unittest.TestCase):
     def test_each_change_is_asked_once(self):
@@ -85,18 +104,29 @@ class Issues(unittest.TestCase):
             if path == "labels":
                 raise urllib.error.HTTPError(path, 422, "exists", None, None)
             if data:
-                kept.append(data)
+                labels = [{"name": name} for name in data["labels"]]
+                kept.append({**data, "labels": labels, "state": "open"})
                 return {"html_url": "x"}
             return kept if path.endswith("page=1") else []
 
         with patch.dict(os.environ, ASSIGN_TO="me"), patch.object(issues, "start", lambda *_: ""):
             self.assertEqual(issues.prompt([change], call), ["x"])
             self.assertEqual(issues.prompt([change], call), [])
-        self.assertEqual(kept[0]["assignees"], ["me"])
+            self.assertEqual(kept[0]["assignees"], ["me"])
+
+            # Only watched: the next version waits until the issue is closed.
+            first = {**change, "change": "watch", "reason": "Not yet."}
+            second = {**first, "version": "3.0"}
+            self.assertEqual(issues.prompt([first], call), ["x"])
+            self.assertEqual(issues.prompt([second], call), [])
+            kept[1]["state"] = "closed"
+            self.assertEqual(issues.prompt([first], call), [])
+            self.assertEqual(issues.prompt([second], call), ["x"])
+            self.assertEqual(kept[2]["labels"], [{"name": issues.WATCH}])
 
     def test_every_kind_has_words(self):
-        for kind, now in [("new", NEW), ("moved", NEW), ("removed", None)]:
-            change = dict(project="a", change=kind, version="1", repo=REPO, recorded=OLD, now=now)
+        for kind, now in [("new", NEW), ("watch", NEW), ("moved", NEW), ("removed", None)]:
+            change = dict(project="a", change=kind, version="1", repo=REPO, recorded=OLD, now=now, reason="Not yet.")
             with patch.object(issues, "start", lambda *_: ""):
                 self.assertNotIn("None", issues.title(change) + issues.body(change))
 
