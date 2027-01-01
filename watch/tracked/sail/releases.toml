@@ -1,0 +1,9 @@
+[[release]]
+version = "1.72.0"
+repo = "https://github.com/laravel/sail"
+commit = "d54969d15214053fa2286f59eeb4921da1257ecf"
+
+[[release]]
+version = "1.72.0"
+repo = "https://github.com/laravel/docs"
+commit = "5c054806905dd5de0fc7512ffb783b4a45f45d49"
