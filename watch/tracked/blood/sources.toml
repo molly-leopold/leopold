@@ -1,0 +1,4 @@
+[[source]]
+repo = "https://github.com/anomalyco/blood"
+path = "."
+tag = "v{version}"
