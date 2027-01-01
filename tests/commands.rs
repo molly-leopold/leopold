@@ -408,16 +408,21 @@ fn the_questions_lead_to_a_published_project() {
     let list = serde_json::json!([{ "number": 7, "body": body }]);
     fs::write(desk.lab.0.join("bin/issues"), list.to_string()).unwrap();
 
-    // GitHub, a website and then the code, the newest release, the documentation that was found and its
-    // branch, the code's folder, the name, and yes twice.
-    let answers = "\nhttps://example.com/docs\ngithub.com/chosen/code\n\n\n\n1.x\n\n\n\ny\n";
+    let docs = desk.lab.0.join("docs");
+    fs::write(docs.join("code.md"), "# Code\n").unwrap();
+    git(&docs, 18, &["add", "--all"]);
+    commit(&docs, 18);
+
+    // GitHub, a website and then the code, the newest release, its folder, the documentation that was
+    // found with its address, branch and page, the name, and yes twice.
+    let answers = "\nhttps://example.com/docs\ngithub.com/chosen/code\n\n\n\n\n\n\n\n\ny\n";
     let said = desk.answer(answers).unwrap();
     assert!(
         said.contains("cannot read documentation websites"),
         "{said}"
     );
     assert!(
-        said.contains("found https://github.com/chosen/docs"),
+        said.contains("found code.md in https://github.com/chosen/docs"),
         "{said}"
     );
     assert!(said.contains("closed    #7"), "{said}");
@@ -425,7 +430,8 @@ fn the_questions_lead_to_a_published_project() {
     assert!(project.join("1.2.0/nodes.jsonl").is_file());
     let sources = fs::read_to_string(project.join("sources.toml")).unwrap();
     assert!(
-        sources.contains("path = \"src\"") && sources.contains("branch = \"1.x\""),
+        sources.contains("path = [\"src\"]")
+            && sources.contains("path = [\"code.md\"]\nbranch = \"1.x\""),
         "{sources}"
     );
     assert_eq!(desk.published(), head(&project));
@@ -435,7 +441,7 @@ fn the_questions_lead_to_a_published_project() {
 fn nothing_is_made_or_published_without_a_yes() {
     let desk = desk("add-no");
     settings(&desk);
-    let to_the_end = "1\nchosen/code\n\n4\n\nmine\n";
+    let to_the_end = "1\nchosen/code\n\ngone\n\n4\nmine\n";
     let error = desk.answer(to_the_end).unwrap_err();
     assert!(error.contains("no answer"), "{error}");
     desk.answer(&format!("{to_the_end}no\n")).unwrap();

@@ -300,6 +300,28 @@ fn outer(paths: Vec<String>) -> Vec<String> {
     kept
 }
 
+/// Writes folders that differ in one name as one path, such as `packages/*/src`, when there are three or
+/// more. A repository of many packages would otherwise need a new path for each new package.
+fn starred(paths: Vec<String>) -> Vec<String> {
+    let star = |path: &str| {
+        let parts: Vec<&str> = path.split('/').collect();
+        match parts[..] {
+            [top, _, last] => Some(format!("{top}/*/{last}")),
+            _ => None,
+        }
+    };
+    let stars: Vec<Option<String>> = paths.iter().map(|p| star(p)).collect();
+    let mut kept = Vec::new();
+    for (path, star) in paths.into_iter().zip(&stars) {
+        let many = star.is_some() && stars.iter().filter(|s| *s == star).count() > 2;
+        let path = star.clone().filter(|_| many).unwrap_or(path);
+        if !kept.contains(&path) {
+            kept.push(path);
+        }
+    }
+    kept
+}
+
 /// The code of a PHP package, as its `composer.json` tells where classes and functions are. Without
 /// one, the folder that usually holds the code.
 fn code_paths(composer: Option<&str>, files: &[String]) -> Vec<String> {
@@ -318,9 +340,11 @@ fn code_paths(composer: Option<&str>, files: &[String]) -> Vec<String> {
             "" => Some(String::new()),
             path => model::folder(path).ok(),
         })
+        // Some projects also list what only their own tests use.
+        .filter(|p| !matches!(p.split('/').next(), Some("tests" | "test")))
         .filter(there)
         .collect();
-    let paths: Vec<String> = outer(paths)
+    let paths: Vec<String> = starred(outer(paths))
         .into_iter()
         .map(|p| if p.is_empty() { ".".to_owned() } else { p })
         .collect();
@@ -767,6 +791,12 @@ mod tests {
         assert_eq!(code_paths(None, &files), ["src"]);
         assert_eq!(code_paths(Some("[]"), &files[2..]), ["."]);
         assert_eq!(docs_paths(&files), [README]);
+
+        let paths = [
+            "a/x/src", "b/x/src", "a/y/src", "b/y/src", "a/z/src", "c.php",
+        ];
+        let found = starred(paths.map(str::to_owned).to_vec());
+        assert_eq!(found, ["a/*/src", "b/x/src", "b/y/src", "c.php"]);
     }
 
     #[test]
