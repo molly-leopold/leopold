@@ -2,7 +2,7 @@
 
 Versioned, deterministic source and documentation graphs for citing every call in generated code.
 
-**Status:** Leopold finds the exact commits for a release, records them and builds the graph of the code, the documentation and books in PDF or EPUB. It does not search yet.
+**Status:** Leopold finds the exact commits for a release, records them and builds the graph of the code, the documentation in Markdown or AsciiDoc, and books in PDF or EPUB. It does not search yet.
 
 ## Use it
 
@@ -202,6 +202,7 @@ Some rules are easy to miss:
 - Each chapter of an EPUB is a page, named by its file in the book, such as `progit.epub/EPUB/ch02-git-basics-chapter.xhtml`. Every heading in it is a section, such as `progit.epub/EPUB/ch02-git-basics-chapter.xhtml#tagging`, and links start at the section, as in Markdown.
 - `at` in an EPUB counts in the file of the chapter, markup included. It starts and ends at words, so a section starts at the words of its heading. A link or section that is only a picture has no `at`.
 - An EPUB says what is code, so names in it follow the rules for Markdown. A block that names another language than PHP is passed over.
+- AsciiDoc pages (`.adoc`) are read like Markdown, such as the Neo4j Cypher Manual with `path = "modules/ROOT/pages"` and `tag = "{version}"`. A heading's id is the one it is given, such as `[[find-nodes]]`, or else its words. `xref:` leads to the page of the same Antora module, and a link whose address is set by the site that builds the pages, such as `{neo4j-docs-base-uri}`, is left out. Only a `[source,php]` block counts as PHP.
 - The graph holds no text of a book except headings, single words, and the first 8 tokens of a repeated passage.
 
 ## Keep paths private
