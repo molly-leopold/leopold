@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
+use crate::asciidoc;
 use crate::epub::{self, Chapter, Places};
 use crate::markdown::{self, join, Code, Page};
 use crate::pdf::{self, Pdf};
@@ -229,7 +230,11 @@ pub fn build(files: &[File]) -> Result<[String; 5], String> {
             continue;
         };
         let parsed = if kind == "page" {
-            Parsed::Page(markdown::read(text))
+            Parsed::Page(if has_end(&file.path, &["adoc", "asciidoc"]) {
+                asciidoc::read(text, &file.path)
+            } else {
+                markdown::read(text)
+            })
         } else if is_php(&file.path) {
             Parsed::Php(php::read(text)?)
         } else {
@@ -491,7 +496,7 @@ fn has_end(path: &str, ends: &[&str]) -> bool {
 }
 
 fn is_page(path: &str) -> bool {
-    has_end(path, &["md", "markdown"])
+    has_end(path, &["md", "markdown", "adoc", "asciidoc"])
 }
 
 /// A Blade template ends in `.php` but is not written in PHP.
